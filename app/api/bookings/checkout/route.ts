@@ -9,7 +9,7 @@ import { appOrigin } from '@/lib/cors';
 import { sgDateTime } from '@/lib/format';
 import { computeSplit, getTerms } from '@/lib/commercials';
 import { normalisePicks, prepareAddonRows, releaseAddonRows, settleAddonRows } from '@/lib/booking-addons';
-import { confirmCreditSeats, creditBalance, newHoldId, reserveCredit } from '@/lib/make-up-credit';
+import { confirmCreditSeats, creditBalance, newHoldId, releaseHeldForBooking, reserveCredit } from '@/lib/make-up-credit';
 
 /**
  * Parent pays for a booking. The price is resolved server-side from the
@@ -208,14 +208,39 @@ export async function POST(request: Request) {
   // or goes back to the waitlist), so a parent who retries is not charged the credit twice.
   const providerId = activity?.provider_id ?? null;
   const totalCents = amountCents + addonCents;
-  let seatCreditCents = 0;
+  // Credit already held on a seat from an earlier, unfinished checkout counts whether or not the box is
+  // ticked this time (a hold that used up the balance means the app no longer offers the box): it is
+  // spent when the seat confirms, so the card must not also be charged for it. If it can't be read,
+  // stop — guessing zero would charge the full price on top of the credit.
+  const { data: held, error: heldError } = await admin.from('bookings').select('id, credit_cents').in('id', seatIds);
+  if (heldError) {
+    console.error('[bookings/checkout] could not read held credit:', heldError.message);
+    if (addonRowIds.length) await releaseAddonRows(admin, addonRowIds);
+    return NextResponse.json({ error: 'Could not start payment — please try again.' }, { status: 503 });
+  }
+  const existing = new Map(
+    ((held ?? []) as unknown as Array<{ id: string; credit_cents: number | null }>).map((r) => [r.id, Number(r.credit_cents ?? 0)])
+  );
+  let seatCreditCents = seatIds.reduce((n, id) => n + (existing.get(id) ?? 0), 0);
   let addonCreditCents = 0;
+
+  // A retry can cost less than the first try (an extra person dropped) and leave the card under Stripe's
+  // 50c minimum. Give back just enough of the held credit to keep 50c on the card.
+  const shortfall = totalCents - seatCreditCents;
+  let excess = providerId && shortfall > 0 && shortfall < 50 ? 50 - shortfall : 0;
+  for (const id of seatIds) {
+    if (excess <= 0 || !providerId) break;
+    if (!existing.get(id)) continue;
+    const returned = await releaseHeldForBooking(admin, id);
+    const keep = Math.max(returned - excess, 0);
+    const again = await reserveCredit(admin, { userId: user.id, providerId, holdId: newHoldId(), refKind: 'booking', items: [{ bookingId: id, cents: keep }] });
+    existing.set(id, (existing.get(id) ?? 0) - returned + again.total);
+    seatCreditCents -= returned - again.total;
+    excess -= returned - again.total;
+  }
+
   if (body.use_credit && providerId) {
-    const { data: held } = await admin.from('bookings').select('id, credit_cents').in('id', seatIds);
-    const existing = new Map(
-      ((held ?? []) as unknown as Array<{ id: string; credit_cents: number | null }>).map((r) => [r.id, Number(r.credit_cents ?? 0)])
-    );
-    const existingTotal = seatIds.reduce((n, id) => n + (existing.get(id) ?? 0), 0);
+    const existingTotal = seatCreditCents;
     const balance = await creditBalance(admin, user.id, providerId);
     // Never leave the card a charge below Stripe's 50c minimum: keep that much on the card instead.
     let wantTotal = Math.min(totalCents, existingTotal + balance);
@@ -234,7 +259,6 @@ export async function POST(request: Request) {
       items.push({ addonRowId: rowId, cents });
     });
     const reserved = await reserveCredit(admin, { userId: user.id, providerId, holdId: newHoldId(), refKind: 'booking', items });
-    seatCreditCents = existingTotal;
     reserved.items.forEach((r) => {
       if (r.addon_row_id) addonCreditCents += r.cents;
       else seatCreditCents += r.cents;
