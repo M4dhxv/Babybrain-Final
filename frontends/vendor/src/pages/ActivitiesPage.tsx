@@ -74,7 +74,7 @@ import { apiGet, apiPost, ApiError } from '@/lib/api';
 import { useAuth } from '@/auth/AuthProvider';
 import LocationsManager from '@/components/LocationsManager';
 import { TermsPanel } from '@/components/TermsPanel';
-import { fetchTermSlotStats, headlineParts, saveTerm, termHeadline, termSessionsBetween, termStatus, termsPreviewEnabled, useTerms, type TermSession } from '@/lib/termsPreview';
+import { fetchTermSlotStats, headlineParts, saveTerm, skipTermSession, termHeadline, termSessionSlots, termSessionsBetween,termStatus, termsPreviewEnabled, useTerms, type TermSession } from '@/lib/termsPreview';
 import { SectionCard, SectionStatus, TONES, ToggleRow, type FormIssue, type Tone } from '@/components/FormKit';
 import { MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS, monthlyPreviewEnabled, setMonthlyEnabled, useMonthlyEnabledMap } from '@/lib/monthlyBilling';
 import { BookModeChoice, EnrolmentOptions, TermComboPanel, TermEnrolPanel, TermPicker, TermSessionPicker, UpcomingSchedule, buildTermView, offeringFor, oneOffFor, quoteFor, sgDay, sgTime, type BookMode } from '@/components/ParentTermBooking';
@@ -574,6 +574,8 @@ export default function ActivitiesPage() {
     allow_rescheduling: boolean | null;
     reschedule_cutoff_hours: number | null;
     booking_cutoff_minutes: number | null;
+    /** Set when the session belongs to a published (or since archived) term. */
+    term_slot_id?: string | null;
   };
   const [scheduleFor, setScheduleFor] = useState<Activity | null>(null);
   // Term enrolment is a UI preview behind a flag (lib/termsPreview.ts).
@@ -951,9 +953,18 @@ export default function ActivitiesPage() {
         else if (b.status !== 'cancelled') counts[b.session_id] = (counts[b.session_id] ?? 0) + 1;
       });
     }
+    const slotOf = await termSessionSlots(activityId).catch((e) => {
+      console.error('[ActivitiesPage] could not read which sessions belong to a term', e);
+      return new Map<string, string>();
+    });
     if (seq !== scheduleOpenSeq.current) return;
-    setSessions(rows.map((s) => ({ ...s, booked: counts[s.id] ?? 0, waitlisted: waiting[s.id] ?? 0 })));
+    setSessions(rows.map((s) => ({ ...s, booked: counts[s.id] ?? 0, waitlisted: waiting[s.id] ?? 0, term_slot_id: slotOf.get(s.id) ?? null })));
   }
+
+  const termNameOfSlot = (slotId: string) =>
+    allTerms.find((t) => t.slots.some((sl) => sl.id === slotId))?.name || null;
+  /** The session being edited belongs to a term, whose price lives on the term. */
+  const isTermSession = (id: string) => !!sessions.find((s) => s.id === id)?.term_slot_id;
 
   /* Deep link from the "Someone joined your waitlist" email:
      /activities?session=<id> opens that activity's Manage schedule with the
@@ -1168,7 +1179,8 @@ export default function ActivitiesPage() {
       // Same price as the activity's -> store null (inherit), so a later
       // activity price change carries this session with it. The session's venue
       // is left exactly as it is (it is the activity's venue; older sessions keep theirs).
-      price: sessionPriceOverride(sessEditForm.price, scheduleFor.price, scheduleIsWixEvent),
+      // A term session's price is set by its term, so it is never written from here.
+      ...(isTermSession(id) ? {} : { price: sessionPriceOverride(sessEditForm.price, scheduleFor.price, scheduleIsWixEvent) }),
       ...sessPolicyPayload(sessEditForm.policy),
     }).eq('id', id);
     setSavingSessEdit(false);
@@ -1206,14 +1218,18 @@ export default function ActivitiesPage() {
     // A session with bookings can't be deleted (bookings reference it), so it
     // is cancelled instead: parents' bookings are cancelled, emailed and
     // notified in the database (00154). An empty one is simply deleted.
+    // A term session is skipped instead, booked or not, so the term's own
+    // dates and session count follow (deleting it left them behind).
     setRemovingSess(true);
-    const { error } = total > 0
-      ? await supabase.rpc('vendor_cancel_session', { p_session_id: s.id })
-      : await supabase.from('activity_sessions').delete().eq('id', s.id);
+    const { error } = s.term_slot_id
+      ? await skipTermSession(s.id).then(() => ({ error: null }), (e: { message: string }) => ({ error: e }))
+      : total > 0
+        ? await supabase.rpc('vendor_cancel_session', { p_session_id: s.id })
+        : await supabase.from('activity_sessions').delete().eq('id', s.id);
     setRemovingSess(false);
     setRemoveSessTarget(null);
     if (error) { toast.error('Could not remove this session.', { description: error.message }); return; }
-    toast.success(total > 0 ? 'Session cancelled — parents have been notified.' : 'Session removed.');
+    toast.success(total > 0 ? 'Session cancelled — parents have been notified.' : s.term_slot_id ? 'Session removed from the term.' : 'Session removed.');
     await loadSessions(scheduleFor.id);
     load();
   }
@@ -1531,14 +1547,23 @@ export default function ActivitiesPage() {
     setCopyFrom(a.title);
     setCopySchedule(true);
     setCopySource({ id: a.id, upcoming: null, defaultCap: a.default_capacity != null ? Number(a.default_capacity) : null });
-    void supabase
-      .from('activity_sessions')
-      .select('id', { count: 'exact', head: true })
-      .eq('activity_id', a.id)
-      .is('wix_slot_key', null)
-      .neq('status', 'cancelled')
-      .gte('starts_at', new Date().toISOString())
-      .then(({ count }) => setCopySource((c) => (c && c.id === a.id ? { ...c, upcoming: count ?? 0 } : c)));
+    // Term sessions are not copied: the copy has no term, so they would sell as ordinary classes.
+    void Promise.all([
+      supabase
+        .from('activity_sessions')
+        .select('id')
+        .eq('activity_id', a.id)
+        .is('wix_slot_key', null)
+        .neq('status', 'cancelled')
+        .gte('starts_at', new Date().toISOString()),
+      termSessionSlots(a.id),
+    ]).then(
+      ([{ data }, termOnes]) => {
+        const upcoming = (data ?? []).filter((s) => !termOnes.has(s.id)).length;
+        setCopySource((c) => (c && c.id === a.id ? { ...c, upcoming } : c));
+      },
+      (e) => console.error('[ActivitiesPage] could not count the sessions to copy', e),
+    );
     setShowSecondQ(false);
     setForm({ ...formFrom(a), title: '' });
     setPriceOverridden(false);
@@ -1864,23 +1889,28 @@ export default function ActivitiesPage() {
     if (createdId && copySource && copySchedule) {
       const { data: src, error: srcErr } = await supabase
         .from('activity_sessions')
-        .select('starts_at, ends_at, capacity, teacher_name, studio, price, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
+        .select('id, starts_at, ends_at, capacity, teacher_name, studio, price, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
         .eq('activity_id', copySource.id)
         .is('wix_slot_key', null)
         .neq('status', 'cancelled')
         .gte('starts_at', new Date().toISOString())
         .order('starts_at');
+      // Term sessions stay behind (see openDuplicate). If they can't be told apart, copy nothing.
+      const termOnes = await termSessionSlots(copySource.id).catch((e: { message: string }) => e);
+      const termErr = termOnes instanceof Map ? null : termOnes;
       const newCap = Number(form.default_capacity);
-      const copies = (src ?? []).map((s) => ({
-        ...s,
-        activity_id: createdId,
-        capacity: copySource.defaultCap != null && s.capacity === copySource.defaultCap && Number.isFinite(newCap) && newCap >= 1
-          ? newCap
-          : s.capacity,
-      }));
+      const copies = (termOnes instanceof Map ? src ?? [] : [])
+        .filter((s) => !(termOnes as Map<string, string>).has(s.id))
+        .map(({ id: _id, ...s }) => ({
+          ...s,
+          activity_id: createdId,
+          capacity: copySource.defaultCap != null && s.capacity === copySource.defaultCap && Number.isFinite(newCap) && newCap >= 1
+            ? newCap
+            : s.capacity,
+        }));
       const { error: insErr } = copies.length ? await supabase.from('activity_sessions').insert(copies) : { error: null };
-      if (srcErr || insErr) {
-        toast.error('Activity copied, but its schedule could not be.', { description: (srcErr ?? insErr)?.message });
+      if (srcErr || termErr || insErr) {
+        toast.error('Activity copied, but its schedule could not be.', { description: (srcErr ?? termErr ?? insErr)?.message });
       } else if (copies.length) {
         toast.success(`Copied ${copies.length} upcoming ${copies.length === 1 ? 'session' : 'sessions'} to the new activity.`);
       }
@@ -1909,7 +1939,9 @@ export default function ActivitiesPage() {
           .eq('activity_id', editingId)
           .gte('starts_at', nowIso)
           .neq('status', 'cancelled');
-        const rows = (future ?? []).filter((s) => oldCap == null || s.capacity === oldCap);
+        // A term session's places are set on its term slot, so the activity's capacity leaves it alone.
+        const termOnes = await termSessionSlots(editingId);
+        const rows = (future ?? []).filter((s) => !termOnes.has(s.id) && (oldCap == null || s.capacity === oldCap));
         if (rows.length) {
           const { data: bks } = await supabase
             .from('bookings')
@@ -4237,18 +4269,20 @@ export default function ActivitiesPage() {
                         <label className="block">
                           <span className="mb-1 block text-xs text-gray-500">Price (SGD)</span>
                           <NumberInput
-                            
+
                             min="0"
                             step="any"
                             placeholder={
                               scheduleIsWixEvent
                                 ? 'Set by Wix ticket types'
-                                : scheduleFor?.price != null ? `Activity price: ${scheduleFor.price}` : 'Same as the activity'
+                                : s.term_slot_id
+                                  ? 'Set by the term'
+                                  : scheduleFor?.price != null ? `Activity price: ${scheduleFor.price}` : 'Same as the activity'
                             }
-                            className={cn(inputCls, scheduleIsWixEvent && 'bg-gray-50 text-gray-500 cursor-not-allowed')}
-                            value={scheduleIsWixEvent ? '' : sessEditForm.price}
+                            className={cn(inputCls, (scheduleIsWixEvent || s.term_slot_id) && 'bg-gray-50 text-gray-500 cursor-not-allowed')}
+                            value={scheduleIsWixEvent || s.term_slot_id ? '' : sessEditForm.price}
                             onChange={(e) => setSessEditForm({ ...sessEditForm, price: e.target.value })}
-                            disabled={scheduleIsWixEvent}
+                            disabled={scheduleIsWixEvent || !!s.term_slot_id}
                           />
                         </label>
                       </div>
@@ -4281,6 +4315,11 @@ export default function ActivitiesPage() {
                           {new Date(s.starts_at).toLocaleString('en-SG', { timeZone: 'Asia/Singapore', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
                           {s.bookings_paused && (
                             <span className="rounded px-1.5 py-0.5 text-xs font-medium text-amber-800 bg-amber-200">Bookings paused</span>
+                          )}
+                          {s.term_slot_id && (
+                            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+                              {termNameOfSlot(s.term_slot_id) ? `Term · ${termNameOfSlot(s.term_slot_id)}` : 'Term'}
+                            </span>
                           )}
                         </div>
                         <div className="text-xs text-gray-500">
@@ -4366,8 +4405,15 @@ export default function ActivitiesPage() {
         onOpenChange={(open) => { if (!open) setRemoveSessTarget(null); }}
         title={removeSessTarget && removeSessTarget.booked + removeSessTarget.waitlisted > 0 ? 'Cancel this session?' : 'Remove this session?'}
         description={
-          removeSessTarget && removeSessTarget.booked + removeSessTarget.waitlisted > 0
-            ? `This session has ${removeSessTarget.booked + removeSessTarget.waitlisted} booking${removeSessTarget.booked + removeSessTarget.waitlisted > 1 ? 's' : ''}${removeSessTarget.waitlisted ? ` (${removeSessTarget.waitlisted} on the waitlist)` : ''}. Cancelling it cancels those bookings, emails and notifies the parents, and issues their credit or make-up token.`
+          removeSessTarget
+            ? [
+                removeSessTarget.booked + removeSessTarget.waitlisted > 0
+                  ? `This session has ${removeSessTarget.booked + removeSessTarget.waitlisted} booking${removeSessTarget.booked + removeSessTarget.waitlisted > 1 ? 's' : ''}${removeSessTarget.waitlisted ? ` (${removeSessTarget.waitlisted} on the waitlist)` : ''}. Cancelling it cancels those bookings, emails and notifies the parents, and issues their credit or make-up token.`
+                  : '',
+                removeSessTarget.term_slot_id
+                  ? 'It belongs to a term, so the term will have one session fewer for every family.'
+                  : '',
+              ].filter(Boolean).join(' ') || undefined
             : undefined
         }
         confirmLabel={removeSessTarget && removeSessTarget.booked + removeSessTarget.waitlisted > 0 ? 'Cancel session' : 'Remove'}

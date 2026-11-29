@@ -26,6 +26,7 @@ import { enrolMonthly, useActivityMonthly, MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS,
 import { BookModeChoice, TermComboPicker, TermEnrolPreview, TermPicker, TermSessionPicker, type BookMode, type TermOffer } from "../components/TermBookingPreview";
 import { termsPreviewEnabled } from "../lib/termsPreview";
 import { earlyDateLabel, earlyNow, flexibleOffering, liveComboQuote, liveQuote, liveSlotsClash, termsDb, useActivityTerms, useTermCredit, useTrialRemaining, withdrawalNotice, type LiveSlot } from "../lib/terms";
+import { withTermSessions } from "../lib/termSessionSets";
 import { usePackagesOpen } from "../lib/termHeadlines";
 import { useActivityDetail, isPackOnSale, packExpiryText, isPackBestValue } from "../lib/data";
 import { formatChildAge, formatAgeRange, ageInMonths } from "../lib/database.types";
@@ -211,13 +212,19 @@ export default function BookingPage() {
   // Published terms (00243). A term's classes are real sessions, but they are
   // booked through the term (enrol, trial, single, package), never through the
   // ordinary date picker — so without a term to book they are left out.
-  const spotsBySession = useMemo(() => new Map(allSessions.map((s) => [s.id, s.capacity])), [allSessions]);
+  const loadedSpots = useMemo(() => new Map(allSessions.map((s) => [s.id, s.capacity])), [allSessions]);
   const termsFlag = termsPreviewEnabled() && !!activity && !activity.wix_service_type;
-  const { terms: liveTerms, termSessionIds } = useActivityTerms(activity?.id ?? null, termsFlag, spotsBySession);
+  const { terms: liveTerms, termSessionIds, closedSessionIds, termSessions } = useActivityTerms(activity?.id ?? null, termsFlag, loadedSpots);
   const termEligible = termsFlag && !getParam("token") && liveTerms.length > 0;
+  // With the term's later sessions (past the page's own 40 days) and without an archived term's.
+  const everySession = useMemo(
+    () => withTermSessions(allSessions, termSessions, closedSessionIds),
+    [allSessions, termSessions, closedSessionIds]
+  );
+  const spotsBySession = useMemo(() => new Map(everySession.map((s) => [s.id, s.capacity])), [everySession]);
   const sessions = useMemo(
-    () => (termEligible ? allSessions : allSessions.filter((s) => !termSessionIds.has(s.id))),
-    [termEligible, allSessions, termSessionIds]
+    () => (termEligible ? everySession : everySession.filter((s) => !termSessionIds.has(s.id))),
+    [termEligible, everySession, termSessionIds]
   );
   // Same guaranteed-something-renders fallback as ActivityCard/ActivityRow —
   // two independent requests (different Wix thumbnail sizes), so each gets
@@ -721,7 +728,8 @@ export default function BookingPage() {
 
   useEffect(() => {
     if (preselectPending) return;
-    if (dates.length && !dateKey) setDateKey(dates[0]);
+    // Also when the chosen date has gone, e.g. it held only an archived term's session.
+    if (dates.length && (!dateKey || (!termEligible && !byDate[dateKey]))) setDateKey(dates[0]);
   }, [dates, dateKey, preselectPending]);
 
   // Events skip the date/time picker entirely — there's exactly one session

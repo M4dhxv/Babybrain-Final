@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 import type { PreviewSlot } from "./termsPreview";
+import type { ActivitySession } from "./database.types";
+import { termSessionSets } from "./termSessionSets";
 
 /**
  * Published terms for one activity (migration 00243), as the parent booking
@@ -176,15 +178,30 @@ export function slotLabel(p: SlotRow["pattern"]): string {
 
 const dollars = (cents: number) => cents / 100;
 
+/** How far a term activity's sessions are read: days that have sessions, past the longest term. The
+ *  page's own read stops at 40, which cut a term's later dates off. */
+const TERM_SESSION_DAYS = 740;
+
+type TermRows = {
+  terms: TermRow[];
+  /** Sessions of the published terms' slots. */
+  sessions: SessionRow[];
+  /** Every upcoming term-tagged session of the activity, archived terms included. */
+  upcoming: SessionRow[];
+  /** upcoming_activity_sessions rows (places already subtracted) for the published terms' sessions. */
+  spotRows: ActivitySession[];
+};
+
 /** Published terms with at least one session still to come, newest first.
  *  `spotsLeft` comes from the page's own upcoming-sessions read (which already
- *  subtracts bookings), keyed by session id. */
+ *  subtracts bookings), keyed by session id, topped up here for the sessions
+ *  past that read's reach (`termSessions`). */
 export function useActivityTerms(
   activityId: string | null,
   enabled: boolean,
   spotsBySession: Map<string, number | null>,
-): { terms: LiveTerm[]; termSessionIds: Set<string>; loading: boolean } {
-  const [rows, setRows] = useState<{ terms: TermRow[]; sessions: SessionRow[] } | null>(null);
+): { terms: LiveTerm[]; termSessionIds: Set<string>; closedSessionIds: Set<string>; termSessions: ActivitySession[]; loading: boolean } {
+  const [rows, setRows] = useState<TermRows | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -192,36 +209,71 @@ export function useActivityTerms(
     let stale = false;
     setLoading(true);
     (async () => {
-      const { data: terms, error } = await db
-        .from("terms")
-        .select("*, term_slots(*, provider_locations(name)), term_slot_groups(*)")
-        .eq("activity_id", activityId)
-        .eq("status", "published");
+      const [{ data: terms, error }, { data: upcoming }] = await Promise.all([
+        db
+          .from("terms")
+          .select("*, term_slots(*, provider_locations(name)), term_slot_groups(*)")
+          .eq("activity_id", activityId)
+          .eq("status", "published"),
+        db
+          .from("activity_sessions")
+          .select("id, starts_at, ends_at, term_slot_id")
+          .eq("activity_id", activityId)
+          .not("term_slot_id", "is", null)
+          .gte("starts_at", new Date().toISOString())
+          .neq("status", "cancelled")
+          .order("starts_at"),
+      ]);
       if (stale) return;
-      if (error || !terms?.length) { setRows({ terms: [], sessions: [] }); setLoading(false); return; }
-      const slotIds = (terms as TermRow[]).flatMap((t) => t.term_slots.map((s) => s.id));
-      const { data: sessions } = slotIds.length
-        ? await db
-            .from("activity_sessions")
-            .select("id, starts_at, ends_at, term_slot_id")
-            .in("term_slot_id", slotIds)
-            .neq("status", "cancelled")
-            .order("starts_at")
-        : { data: [] };
+      const published = error ? [] : ((terms ?? []) as TermRow[]);
+      const slotIds = published.flatMap((t) => t.term_slots.map((s) => s.id));
+      const [{ data: sessions }, { data: spotRows }] = slotIds.length
+        ? await Promise.all([
+            db
+              .from("activity_sessions")
+              .select("id, starts_at, ends_at, term_slot_id")
+              .in("term_slot_id", slotIds)
+              .neq("status", "cancelled")
+              .order("starts_at"),
+            db.rpc("upcoming_activity_sessions", { p_activity_id: activityId, p_limit: TERM_SESSION_DAYS }),
+          ])
+        : [{ data: [] }, { data: [] }];
       if (stale) return;
-      setRows({ terms: terms as TermRow[], sessions: (sessions ?? []) as SessionRow[] });
+      const mine = (sessions ?? []) as SessionRow[];
+      const ids = new Set(mine.map((s) => s.id));
+      setRows({
+        terms: published,
+        sessions: mine,
+        upcoming: (upcoming ?? []) as SessionRow[],
+        spotRows: ((spotRows ?? []) as ActivitySession[]).filter((s) => ids.has(s.id)),
+      });
       setLoading(false);
     })();
     return () => { stale = true; };
   }, [activityId, enabled]);
 
-  const derived = useMemo(() => (rows ? derive(rows, spotsBySession) : EMPTY), [rows, spotsBySession]);
-  return { ...derived, loading };
+  // Apart from `derived`, so these keep their identity while the page's spots change.
+  const sets = useMemo(
+    () =>
+      rows
+        ? termSessionSets(rows.sessions, rows.upcoming, new Set(rows.terms.flatMap((t) => t.term_slots.map((s) => s.id))))
+        : NO_SETS,
+    [rows],
+  );
+  const terms = useMemo(() => {
+    if (!rows) return NO_TERMS;
+    const spots = new Map<string, number | null>(rows.spotRows.map((s) => [s.id, s.capacity]));
+    for (const [id, v] of spotsBySession) spots.set(id, v);
+    return derive(rows, spots);
+  }, [rows, spotsBySession]);
+  return { terms, ...sets, termSessions: rows?.spotRows ?? NO_SESSIONS, loading };
 }
 
-const EMPTY = { terms: [] as LiveTerm[], termSessionIds: new Set<string>() };
+const NO_TERMS: LiveTerm[] = [];
+const NO_SESSIONS: ActivitySession[] = [];
+const NO_SETS = { termSessionIds: new Set<string>(), closedSessionIds: new Set<string>() };
 
-function derive(rows: { terms: TermRow[]; sessions: SessionRow[] }, spotsBySession: Map<string, number | null>) {
+function derive(rows: TermRows, spotsBySession: Map<string, number | null>): LiveTerm[] {
   const bySlot = new Map<string, SessionRow[]>();
   for (const s of rows.sessions) bySlot.set(s.term_slot_id, [...(bySlot.get(s.term_slot_id) ?? []), s]);
   const now = Date.now();
@@ -313,7 +365,7 @@ function derive(rows: { terms: TermRow[]; sessions: SessionRow[] }, spotsBySessi
       };
     });
 
-  return { terms, termSessionIds: new Set(rows.sessions.map((s) => s.id)) };
+  return terms;
 }
 
 export type LiveQuote = {

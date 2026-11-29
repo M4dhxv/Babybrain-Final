@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/auth/AuthProvider';
+import { publishedSlotUpdate } from './termSlotUpdate';
 
 /**
  * Term enrolment (migration 00243).
@@ -473,7 +474,8 @@ export function useTerms(): Term[] {
 
 /** Save a term and its slots. A draft's slots are replaced wholesale; a
  *  published term's days, times and venues are fixed (the database refuses
- *  changes), so only seats, prices and the single-session cap are updated.
+ *  changes), so seats, prices, offers and booking policy are updated
+ *  (publishedSlotUpdate).
  *  Saving with status 'published' over a draft publishes it, which writes its
  *  sessions. Throws with the database's message on failure. */
 export async function saveTerm(t: Term): Promise<void> {
@@ -507,12 +509,18 @@ export async function saveTerm(t: Term): Promise<void> {
       const { error } = await db.from('term_slot_groups').update({ name: g.name.trim() || 'Group' }).eq('id', g.id);
       if (error) throw error;
     }
+    const wasSlot = new Map(before.slots.map((s) => [s.id, slotRow(t.id, s, 0)]));
     for (const s of t.slots) {
       const { error } = await db
         .from('term_slots')
-        .update({ capacity: Math.max(1, s.capacity), single_cap: s.singleCap, price_cents: s.price != null ? toCents(s.price) : null })
+        .update(publishedSlotUpdate(wasSlot.get(s.id)!, slotRow(t.id, s, 0)))
         .eq('id', s.id);
-      if (error) throw error;
+      if (error) {
+        // The database can refuse one group (e.g. turning enrolment off with families in it) after
+        // the rest was saved, so show what is really stored.
+        await refreshTerms().catch(() => {});
+        throw error;
+      }
     }
   } else {
     const groups = t.slotMode === 'simple' ? t.groups.slice(0, 1) : t.groups;
@@ -558,6 +566,30 @@ export async function deleteTerm(id: string): Promise<'deleted' | 'archived'> {
   if (error) throw error;
   await refreshTerms();
   return archived ? 'archived' : 'deleted';
+}
+
+/* ── a published term's sessions, as the schedule screens see them ── */
+
+/** Which of an activity's upcoming sessions belong to a term: session id -> term slot id. Archived
+ *  terms' sessions are included. Throws on a failed read, so a caller never treats a term's session
+ *  as an ordinary one by mistake. */
+export async function termSessionSlots(activityId: string): Promise<Map<string, string>> {
+  const { data, error } = await db
+    .from('activity_sessions')
+    .select('id, term_slot_id')
+    .eq('activity_id', activityId)
+    .not('term_slot_id', 'is', null)
+    .gte('starts_at', new Date().toISOString());
+  if (error) throw error;
+  return new Map(((data ?? []) as { id: string; term_slot_id: string }[]).map((r) => [r.id, r.term_slot_id]));
+}
+
+/** Cancel one session of a published term (skip_term_class, 00256): families booked on it are told
+ *  and compensated, and the date comes out of the term. */
+export async function skipTermSession(sessionId: string): Promise<void> {
+  const { error } = await db.rpc('skip_term_class', { p_session_id: sessionId });
+  if (error) throw error;
+  await refreshTerms();
 }
 
 /* ── pure helpers ── */
