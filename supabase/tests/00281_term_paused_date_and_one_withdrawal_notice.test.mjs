@@ -221,7 +221,10 @@ await ok("11: and sends one message, not one per session", async () => {
   eq(n.length, 1, "notices");
   eq(n[0].type, "class_cancelled", "type");
   eq(n[0].data.sessions, 4, "sessions");
-  eq(n[0].data.credit_cents, 10000, "credit");
+  // What the tokens hold. They carry a dollar value from 00276, which not every term branch has.
+  const held = (await one(`select coalesce(sum(amount_cents), 0)::int n from make_up_tokens where origin_booking_id = any($1::uuid[])`, [(await seats(w.group)).map((x) => x.id)])).n;
+  if (readdirSync(fileURLToPath(new URL("../migrations/", import.meta.url))).some((f) => f.startsWith("00276_"))) eq(held, 10000, "tokens held");
+  eq(n[0].data.credit_cents, held, "credit");
   return n[0].body;
 });
 await ok("11: every paid seat still got its make-up token", async () => { eq(await tokens((await seats(w.group)).map((s) => s.id)), 4, "tokens"); });
