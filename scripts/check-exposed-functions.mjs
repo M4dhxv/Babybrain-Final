@@ -60,6 +60,25 @@ const ALLOWED = new Set([
   // re-enrolment — each checks the caller. activities_with_live_terms only
   // lists activity ids with a published term, for the Explore filter.
   'withdraw_from_term', 'vendor_withdraw_from_term', 'term_roster', 'term_slot_stats', 'open_reenrolment', 'activities_with_live_terms',
+  // 00259: a parent leaving their own unpaid waitlist place on a term session.
+  'leave_term_waitlist',
+  // 00260: the parent's own term place waitlist; each checks the caller.
+  'join_term_waitlist', 'leave_term_waitlist_entry', 'my_term_waitlist',
+  // 00261: the vendor's term waitlist; each checks the caller is on the provider's team.
+  'term_waitlist_roster', 'term_waitlist_counts', 'vendor_offer_term_place', 'vendor_tell_term_waitlist', 'vendor_remove_from_term_waitlist',
+  // 00263: a parent leaving their own unpaid waitlist place on any class.
+  'leave_waitlist',
+  // 00264: slot groups. The combination quote only reads a published term's public numbers;
+  // the rest check the caller themselves.
+  'term_combo_quote', 'enrol_in_term_combo', 'join_term_combo_waitlist', 'vendor_swap_term_slot',
+  // 00274: the parent's credit with a vendor, and recording a manual refund; each checks the caller.
+  // term_credit_hold / term_credit_settle are service-role only and must NOT be listed.
+  'term_credit_balance', 'vendor_mark_term_refund',
+  // 00275: what a group effectively offers (reads a published term's public numbers, like term_quote).
+  'term_slot_offer',
+  // 00276: the parent's own make-up credit balances (reads auth.uid() only). Every function that moves the
+  // money is service-role only.
+  'my_make_up_credit',
 ]);
 
 const sql = postgres({ ...parseDbUrl(process.env.SUPABASE_DB_URL), prepare: false, ssl: 'require', max: 1 });
