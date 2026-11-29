@@ -17,6 +17,7 @@ import { finalizeWixBookingCheckout } from '@/lib/wix/finalize-checkout';
 import { finalizeWixEventTicketCheckout } from '@/lib/wix/finalize-event-checkout';
 import { addonRowIdsFromMetadata, releaseAddonRows, settleAddonRows } from '@/lib/booking-addons';
 import { releaseHold, settleHold } from '@/lib/make-up-credit';
+import { chargedSeatIds } from '@/lib/term-checkout-seats';
 
 /**
  * Single source of truth for billing state. Signature-verified.
@@ -380,11 +381,11 @@ export async function POST(request: Request) {
           await releasable().lte('checkout_started_at', openedBy);
         }
       } else if (expired.metadata?.kind === 'booking' && expired.metadata?.booking_group_id) {
-        // A term enrolment (00243, /api/terms/checkout) has too many seats to
-        // list in Stripe's 500-character metadata value, so it names the
-        // booking group instead — which holds exactly that enrolment's seats.
-        // Same two rules as above: never a waitlist claim hold, never a seat
-        // the parent has since reopened checkout for.
+        // A term enrolment (00243, /api/terms/checkout) has no `seat_ids`; it
+        // is released by its booking group, which holds exactly that
+        // enrolment's seats (nothing here is paid for, so an unlisted one is
+        // as abandoned as the rest). Same two rules as above: never a waitlist
+        // claim hold, never a seat the parent has since reopened checkout for.
         const groupId = expired.metadata.booking_group_id;
         const openedBy = new Date((expired.created + 60) * 1000).toISOString();
         const releasable = () =>
@@ -501,10 +502,8 @@ export async function POST(request: Request) {
         // the same group id — so when the checkout listed the exact seats it
         // charged, confirm only those.
         const groupId = session.metadata.booking_group_id ?? null;
-        const seatIds = (session.metadata.seat_ids ?? '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
+        // A term checkout lists its seats too (lib/term-checkout-seats.ts).
+        const seatIds = chargedSeatIds(session.metadata);
         const paymentIntent = (session.payment_intent as string) ?? null;
 
         // confirm_paid_booking_seats (00180) re-checks capacity under a

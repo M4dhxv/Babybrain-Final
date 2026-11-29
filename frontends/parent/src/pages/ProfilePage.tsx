@@ -4431,8 +4431,22 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
     } else {
       // Same source and window as the activity page: paused and cancelled
       // sessions are already out, and `capacity` is the places still free.
-      const { data } = await supabase.rpc("upcoming_activity_sessions", { p_activity_id: b.activityId, p_limit: 40 });
-      rows = (data ?? []).map((s) => ({ ...s, full: s.capacity != null && s.capacity < seats }));
+      // A term's dates are not somewhere an ordinary booking can move to
+      // (00279 refuses it), so they are left out of the list.
+      const [{ data }, { data: termDates }] = await Promise.all([
+        supabase.rpc("upcoming_activity_sessions", { p_activity_id: b.activityId, p_limit: 40 }),
+        termsDb
+          .from("activity_sessions")
+          .select("id")
+          .eq("activity_id", b.activityId)
+          .not("term_slot_id", "is", null)
+          .gte("starts_at", new Date().toISOString())
+          .limit(1000),
+      ]);
+      const termIds = new Set(((termDates ?? []) as { id: string }[]).map((s) => s.id));
+      rows = (data ?? [])
+        .filter((s) => !termIds.has(s.id))
+        .map((s) => ({ ...s, full: s.capacity != null && s.capacity < seats }));
     }
     if (load !== reschedLoad.current) return;
     setReschedSessions(rows.filter((s) => (b.sessionId ? s.id !== b.sessionId : s.starts_at !== b.startsAt)));

@@ -7,6 +7,7 @@ import { appOrigin } from '@/lib/cors';
 import { sgDateTime } from '@/lib/format';
 import { computeSplit, getTerms } from '@/lib/commercials';
 import { confirmPaidBookingSeats } from '@/lib/confirm-paid-booking-seats';
+import { MAX_TERM_CHECKOUT_SEATS, termSeatMetadata } from '@/lib/term-checkout-seats';
 
 /**
  * Parent pays for a term enrolment, a trial class or a single class of a term
@@ -102,6 +103,9 @@ export async function POST(request: Request) {
     }
   }
   const seatCount = chargeSeats.length;
+  if (seatCount > MAX_TERM_CHECKOUT_SEATS) {
+    return NextResponse.json({ error: 'That is too many sessions for one payment. Enrol the children one at a time.' }, { status: 409 });
+  }
   const seatIds = chargeSeats.map((s) => s.id as string);
   // Places in this booking that stay on the waitlist after this payment, for
   // the confirmation page ("1 place didn't fit").
@@ -280,12 +284,11 @@ export async function POST(request: Request) {
       kind: 'booking',
       booking_id: seatIds[0],
       ...(groupId ? { booking_group_id: groupId } : {}),
-      // A term has too many seats to list: Stripe caps a metadata value at 500
-      // characters. Settlement falls back to the booking group, which holds
-      // exactly this enrolment's seats. A trial or single booking lists its
-      // seats, so the webhook confirms only those and never a place in the
-      // same group that is still on the waitlist.
-      ...(kind === 'term' ? {} : { seat_ids: seatIds.join(',') }),
+      // The seats this payment charged, so settlement touches only those: never
+      // a place still on the waitlist, and never a seat cancelled before this
+      // checkout, which would otherwise come back as make-up credit. A term has
+      // too many for one value (500 characters), so it is written over several.
+      ...(kind === 'term' ? termSeatMetadata(seatIds) : { seat_ids: seatIds.join(',') }),
       term_booking: kind,
       ...(creditCents > 0 ? { credit_cents: String(creditCents) } : {}),
     },

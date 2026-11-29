@@ -11,6 +11,7 @@ import { finalizeWixBookingCheckout } from '@/lib/wix/finalize-checkout';
 import { finalizeWixEventTicketCheckout } from '@/lib/wix/finalize-event-checkout';
 import { addonRowIdsFromMetadata, settleAddonRows } from '@/lib/booking-addons';
 import { settleHold } from '@/lib/make-up-credit';
+import { chargedSeatIds } from '@/lib/term-checkout-seats';
 
 /**
  * Apply the effect of a completed Stripe Checkout Session on return from
@@ -173,10 +174,8 @@ export async function POST(request: Request) {
     // the party straddled capacity (00104), in which case the checkout listed
     // the exact seats it charged and the waitlisted overflow is left alone.
     const groupId = session.metadata.booking_group_id ?? null;
-    const seatIds = (session.metadata.seat_ids ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    // A term checkout lists its seats too (lib/term-checkout-seats.ts).
+    const seatIds = chargedSeatIds(session.metadata);
     const paymentIntent = (session.payment_intent as string) ?? null;
 
     // confirm_paid_booking_seats (00180) re-checks capacity under a
