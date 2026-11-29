@@ -21,6 +21,13 @@ export default function BookedPage() {
   const { isPlus, known: planKnown } = usePlan();
   const title = getParam("title") || "your class";
   const when = getParam("when") || "";
+  // A whole term was bought (/api/terms/checkout): the page is about the term, not its first class.
+  const termName = getParam("tname") || "";
+  const boughtTerm = !!termName;
+  const weekly = getParam("weekly") || "";
+  const termKids = Number(getParam("kids") || 0);
+  // The title is "Activity · Term name"; a term's page shows the two separately.
+  const activityName = boughtTerm && title.endsWith(` · ${termName}`) ? title.slice(0, -` · ${termName}`.length) : title;
   const status = getParam("status") || "confirmed";
   const start = getParam("start");
   const end = getParam("end");
@@ -98,10 +105,10 @@ export default function BookedPage() {
   return (
     <PageShell active="/booked" auth="public">
       <main className="mx-auto max-w-[1024px] px-6 py-7">
-        <div className="mb-6 flex gap-3 text-sm font-bold"><a href="/">Home</a><span>›</span><a href="/explore">Activities</a><span>›</span><span>Session details</span><span>›</span><span className="text-baby-pink">Book</span></div>
+        <div className="mb-6 flex gap-3 text-sm font-bold"><a href="/">Home</a><span>›</span><a href="/explore">Activities</a><span>›</span><span>{boughtTerm ? "Term details" : "Session details"}</span><span>›</span><span className="text-baby-pink">Book</span></div>
         <section className="grid items-center gap-5 rounded-[18px] border border-[#EBE3E5] bg-gradient-to-r from-[#FEEBF2] to-white p-8 md:grid-cols-[120px_1fr_220px]">
           <span className="grid h-20 w-20 place-items-center rounded-full bg-baby-pink text-white"><Icon name="check" className="h-12 w-12" /></span>
-          <div><h1 className="text-[36px] font-black">{unconfirmed ? "We've got your payment!" : waitlisted ? "You're on the waitlist!" : "Your session is booked!"}</h1><p className="mt-2 text-lg font-semibold">{unconfirmed ? "We're just finishing confirming your place with the organiser. There's nothing you need to do — we'll email you as soon as it's confirmed, and your ticket will appear under Bookings. If we can't confirm your place, we'll let you know and refund you." : waitlisted && termWait ? "This group is full. We'll email you when a place comes free, and the first family to enrol gets it. Joining the waitlist is free." : waitlisted ? "This session is full — we'll email you the moment a spot opens up so you can book it. Joining the waitlist is free." : "We can't wait to see your little one there."}</p>{companionsFailed && <p className="mt-2 font-semibold text-palette-orangeStrong">Your booking is confirmed, but we couldn&rsquo;t save your companion&rsquo;s details. Please message the provider with their name and age.</p>}{addonsFailed && <p className="mt-2 font-semibold text-palette-orangeStrong">Your booking is confirmed, but we couldn&rsquo;t add the extra people you chose. You haven&rsquo;t been charged for them. Add them from My bookings with &ldquo;Add a person&rdquo;.</p>}{!waitlisted && wlLeft > 0 && <p className="mt-2 font-semibold text-palette-orangeStrong">{wlLeft === 1 ? "One place didn't fit and is on the waitlist" : `${wlLeft} places didn't fit and are on the waitlist`} — we'll email you if a spot opens so you can book {wlLeft === 1 ? "it" : "them"}. You haven't been charged for {wlLeft === 1 ? "it" : "them"}.</p>}</div>
+          <div><h1 className="text-[36px] font-black">{unconfirmed ? "We've got your payment!" : waitlisted ? "You're on the waitlist!" : boughtTerm ? "Your term is booked!" : "Your session is booked!"}</h1><p className="mt-2 text-lg font-semibold">{unconfirmed ? "We're just finishing confirming your place with the organiser. There's nothing you need to do — we'll email you as soon as it's confirmed, and your ticket will appear under Bookings. If we can't confirm your place, we'll let you know and refund you." : waitlisted && termWait ? "This group is full. We'll email you when a place comes free, and the first family to enrol gets it. Joining the waitlist is free." : waitlisted ? "This session is full — we'll email you the moment a spot opens up so you can book it. Joining the waitlist is free." : boughtTerm ? `Every session of ${termName} is under My bookings. We can't wait to see your little ${termKids > 1 ? "ones" : "one"} there.` : "We can't wait to see your little one there."}</p>{companionsFailed && <p className="mt-2 font-semibold text-palette-orangeStrong">Your booking is confirmed, but we couldn&rsquo;t save your companion&rsquo;s details. Please message the provider with their name and age.</p>}{addonsFailed && <p className="mt-2 font-semibold text-palette-orangeStrong">Your booking is confirmed, but we couldn&rsquo;t add the extra people you chose. You haven&rsquo;t been charged for them. Add them from My bookings with &ldquo;Add a person&rdquo;.</p>}{!waitlisted && wlLeft > 0 && <p className="mt-2 font-semibold text-palette-orangeStrong">{wlLeft === 1 ? "One place didn't fit and is on the waitlist" : `${wlLeft} places didn't fit and are on the waitlist`} — we'll email you if a spot opens so you can book {wlLeft === 1 ? "it" : "them"}. You haven't been charged for {wlLeft === 1 ? "it" : "them"}.</p>}</div>
           {/* The full stacked logo (mascot + wordmark), not the confetti mascot
               crop lifted from the mockup — same call as the Book page header,
               which already dropped the confetti. */}
@@ -110,7 +117,7 @@ export default function BookedPage() {
         <section className="mt-5 grid gap-5 lg:grid-cols-[1fr_350px]">
           <div className="space-y-5">
             <article className="rounded-[16px] border border-[#EBE3E5] bg-white p-6 shadow-card">
-              <h2 className="text-xl font-black">Session details</h2>
+              <h2 className="text-xl font-black">{boughtTerm ? "Term details" : "Session details"}</h2>
               <div className="mt-5 grid gap-5 md:grid-cols-[245px_1fr]">
                 {/* The photo the activity page leads with. Until it has loaded, a neutral block: the old
                     fixed stock image flashed here first and read as the wrong class. */}
@@ -124,21 +131,22 @@ export default function BookedPage() {
                   <div className="h-52 w-full rounded-[12px] bg-[#F3EDF0]" />
                 )}
                 <div>
-                  <h3 className="text-xl font-black">{title}</h3>
-                  {when && <div className="mt-5 space-y-3 font-semibold text-[#4a5685]"><p><Icon name="calendar" className="mr-2 inline h-5 w-5 text-baby-lilac" />{when}</p></div>}
+                  <h3 className="text-xl font-black">{activityName}</h3>
+                  {boughtTerm && <p className="mt-2 font-black text-baby-cta">{termName}{termKids > 1 ? ` · ${termKids} children` : ""}</p>}
+                  {when && <div className="mt-5 space-y-3 font-semibold text-[#4a5685]"><p><Icon name="calendar" className="mr-2 inline h-5 w-5 text-baby-lilac" />{when}</p>{weekly && <p>Every week: {weekly}</p>}</div>}
                   {/* Tap for directions: Apple Maps on iPhone, Google Maps elsewhere. */}
                   {venue && <p className="mt-3 font-semibold text-[#4a5685]"><Icon name="pin" className="mr-2 inline h-5 w-5 text-baby-lilac" /><a href={mapsUrl(venue)} target="_blank" rel="noopener noreferrer" className="underline decoration-[#C7B1E6] decoration-dotted underline-offset-4 hover:text-baby-cta">{venue}</a></p>}
                 </div>
               </div>
               {detail?.description?.trim() && (
                 <div className="mt-5 border-t border-[#F4EFF0] pt-5">
-                  <h3 className="font-black">About this session</h3>
+                  <h3 className="font-black">{boughtTerm ? "About this class" : "About this session"}</h3>
                   <p className="mt-3 whitespace-pre-wrap font-semibold leading-7 text-[#3f4b78]">{detail.description.trim()}</p>
                 </div>
               )}
               {detail?.confirmation_message?.trim() && (
                 <div className="mt-5 rounded-[12px] bg-[#F4F0FA] p-4">
-                  <h3 className="font-black text-baby-lilac">From {`“${title}”`}</h3>
+                  <h3 className="font-black text-baby-lilac">From {`“${activityName}”`}</h3>
                   <p className="mt-2 whitespace-pre-wrap font-semibold leading-7 text-[#3f4b78]">{detail.confirmation_message.trim()}</p>
                 </div>
               )}
@@ -167,7 +175,7 @@ export default function BookedPage() {
             <div className="space-y-5 lg:max-h-[calc(100dvh-106px)] lg:overflow-y-auto lg:rounded-[16px] bb-slim-scroll">
             <article className="rounded-[16px] border border-[#EBE3E5] bg-white p-6 shadow-card">
               <h2 className="text-xl font-black">Booking summary</h2>
-              <div className="mt-5 space-y-4 font-semibold"><p className="flex justify-between"><span>Activity</span><span className="text-right">{title}</span></p>{when && <p className="flex justify-between"><span>When</span><span className="text-right">{when}</span></p>}{venue && <p className="flex justify-between"><span>Where</span><span className="text-right">{venue}</span></p>}{staff && <p className="flex justify-between"><span>With</span><span className="text-right">{staff}</span></p>}<p className="flex justify-between"><span>Status</span><strong className={waitlisted ? "text-palette-yellow" : "text-palette-green"}>{waitlisted ? "Waitlisted" : "Confirmed"}</strong></p></div>
+              <div className="mt-5 space-y-4 font-semibold"><p className="flex justify-between gap-4"><span>Activity</span><span className="text-right">{activityName}</span></p>{boughtTerm && <p className="flex justify-between gap-4"><span>Term</span><span className="text-right">{termName}</span></p>}{termKids > 1 && <p className="flex justify-between gap-4"><span>Children</span><span className="text-right">{termKids}</span></p>}{when && <p className="flex justify-between gap-4"><span>When</span><span className="text-right">{when}</span></p>}{weekly && <p className="flex justify-between gap-4"><span className="shrink-0">Every week</span><span className="text-right">{weekly}</span></p>}{venue && <p className="flex justify-between"><span>Where</span><span className="text-right">{venue}</span></p>}{staff && <p className="flex justify-between"><span>With</span><span className="text-right">{staff}</span></p>}<p className="flex justify-between"><span>Status</span><strong className={waitlisted ? "text-palette-yellow" : "text-palette-green"}>{waitlisted ? "Waitlisted" : "Confirmed"}</strong></p></div>
               <p className={`mt-5 rounded-[12px] p-4 font-semibold ${waitlisted ? "bg-amber-50 text-palette-yellow" : "bg-[#F1FBEF] text-palette-green"}`}><Icon name="check" className="mr-2 inline h-5 w-5" /> {waitlisted ? "Added to the waitlist" : "Booking confirmed"}</p>
               {monthlyBooked && !waitlisted && (
                 <p className="mt-3 rounded-[12px] bg-[#F4F0FA] p-4 text-sm font-semibold text-[#3f4b78]">
@@ -198,7 +206,7 @@ export default function BookedPage() {
                 </Button>
               )}
               {start && (
-                <AddToCalendar event={{ id: `${start}-${title}`, title, startsAt: start, endsAt: end || null, venue }} />
+                <AddToCalendar label={boughtTerm ? "Add first session to calendar" : undefined} event={{ id: `${start}-${title}`, title, startsAt: start, endsAt: end || null, venue }} />
               )}
               {/* Live version of "add to calendar": this booking and every future
                   one land in (and stay current in) the parent's calendar. */}
@@ -220,7 +228,7 @@ export default function BookedPage() {
             </article>
             <article className="rounded-[16px] bg-[#F4F0FA] p-6">
               <h2 className="text-xl font-black text-baby-lilac">Need help?</h2>
-              <p className="mt-3 font-semibold">Questions about this session? Message the provider directly.</p>
+              <p className="mt-3 font-semibold">Questions about this {boughtTerm ? "term" : "session"}? Message the provider directly.</p>
               {providerId && session && !chatLocked ? (
                 <Button variant="outline" type="button" className="mt-4 w-full" onClick={() => setChatOpen(true)}>
                   <Icon name="mail" className="h-4 w-4" /> Message the provider

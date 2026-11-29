@@ -8,6 +8,7 @@ import { sgDateTime } from '@/lib/format';
 import { computeSplit, getTerms } from '@/lib/commercials';
 import { confirmPaidBookingSeats } from '@/lib/confirm-paid-booking-seats';
 import { MAX_TERM_CHECKOUT_SEATS, termSeatMetadata } from '@/lib/term-checkout-seats';
+import { countChildren, termLineItem, termWhen, weeklyTimes } from '@/lib/term-checkout-summary';
 
 /**
  * Parent pays for a term enrolment, a trial class or a single class of a term
@@ -139,8 +140,7 @@ export async function POST(request: Request) {
   }
 
   let totalCents: number;
-  // Children covered by a term payment (siblings paid in one checkout). Not the number of enrolments:
-  // a child holding a slot-group combination has one enrolment per group (00264), which is still one child.
+  // Children covered by a term payment (siblings paid in one checkout).
   let termChildren = 1;
   if (kind === 'term') {
     // One group can hold several children's enrolments (siblings paid in one
@@ -157,7 +157,7 @@ export async function POST(request: Request) {
     if (!enrols || enrols.length !== heldBy.size || enrols.some((e) => e.user_id !== user.id)) {
       return NextResponse.json({ error: 'Enrolment not found' }, { status: 404 });
     }
-    termChildren = new Set(enrols.map((e) => (e.child_id as string | null) ?? 'self')).size;
+    termChildren = countChildren(enrols as { child_id: string | null }[]);
     // If the vendor skipped a class after enrolment, those seats were
     // cancelled; charge only for the classes still held.
     totalCents = enrols.reduce(
@@ -218,15 +218,9 @@ export async function POST(request: Request) {
     activity?.address ||
     '';
   const last = rows[rows.length - 1] ?? first;
-  const sgDay = (iso: string) =>
-    new Date(iso).toLocaleDateString('en-SG', { timeZone: 'Asia/Singapore', weekday: 'short', day: 'numeric', month: 'short' });
-  const termSessions = Math.max(1, Math.round(seatCount / Math.max(1, termChildren)));
   const whenLabel =
-    kind === 'term'
-      ? `${termSessions} ${termSessions === 1 ? 'session' : 'sessions'} · ${sgDay(first.starts_at)}${
-          sgDay(last.starts_at) === sgDay(first.starts_at) ? '' : ` to ${sgDay(last.starts_at)}`
-        }`
-      : sgDateTime(first.starts_at);
+    kind === 'term' ? termWhen(seatCount, termChildren, first.starts_at, last.starts_at) : sgDateTime(first.starts_at);
+  const weekly = kind === 'term' ? weeklyTimes(rows.map((r) => r.starts_at)) : '';
   const successUrl =
     `${origin}/booked?` +
     new URLSearchParams({
@@ -234,9 +228,13 @@ export async function POST(request: Request) {
       slug: activity?.slug ?? '',
       status: 'confirmed',
       paid: totalCents > 0 ? '1' : '0',
-      // A whole-term payment confirms the term, not just its first class: "20 sessions · Mon, 5 Jan to Fri, 6 Mar".
-      // start/end stay the first class, which is what the add-to-calendar file is built from.
+      // A whole-term payment confirms the term, not just its first class: its name, "20 sessions · Mon, 5 Jan
+      // to Fri, 6 Mar" and the weekly times. start/end stay the first class, which is what the add-to-calendar
+      // file is built from.
       when: whenLabel,
+      ...(kind === 'term'
+        ? { tname: term.name, ...(weekly ? { weekly } : {}), ...(termChildren > 1 ? { kids: String(termChildren) } : {}) }
+        : {}),
       start: first.starts_at,
       end: first.ends_at,
       venue,
@@ -259,9 +257,7 @@ export async function POST(request: Request) {
 
   const unitLabel =
     kind === 'term'
-      ? termChildren > 1
-        ? `${title} · whole term for ${termChildren} children`
-        : `${title} · whole term (${seatCount} ${seatCount === 1 ? 'session' : 'sessions'})`
+      ? termLineItem(title, termChildren, seatCount)
       : kind === 'trial'
         ? `${title} · trial session`
         : `${title} · single session`;

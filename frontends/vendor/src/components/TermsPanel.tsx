@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { Plus, Trash2, Pencil, CalendarRange, Info, ArrowLeft, Ticket, Package, Check, Users, Copy, Repeat, Hourglass } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -20,6 +20,7 @@ import {
   type SlotPolicy, type TermWithdrawal,
   type RosterRow, type SlotMode, type SlotStats, type Term, type TermSlot, type TermStatusKey, type TermWaitCount, type TermWaitRow, type WithdrawMode,
 } from '@/lib/termsPreview';
+import { familyLanes, keepFamilyTotal, sessionsPerSlot } from '@/lib/termSessions';
 
 /* Type scale for this panel: bold section titles, semibold labels, and 15px
    medium inputs, so a long form with many options stays scannable. */
@@ -571,6 +572,8 @@ function TermForm({
   // What is being typed in "Number of sessions", so the box can be cleared and
   // retyped without snapping back to 1.
   const [sessionsDraft, setSessionsDraft] = useState<string | null>(null);
+  // The family's session total last typed there, kept through mode and group changes.
+  const wantedSessions = useRef<number | null>(null);
   const [openSlots, setOpenSlots] = useState<Set<string>>(() => new Set());
   const [mergeAsk, setMergeAsk] = useState(false);
   const flexible = t.slotMode === 'flexible';
@@ -602,7 +605,7 @@ function TermForm({
   const lastJoin = lastJoinableAfter(t, n);
   // A Flexible family has one slot from each group, so a session passing in
   // each slot takes `lanes` sessions off at once and the price covers all of them.
-  const lanes = flexible ? Math.max(1, t.groups.length) : 1;
+  const lanes = familyLanes(t);
   const perClass = flexible ? (comboSessions(t) > 0 ? Math.round(ladderPrice / comboSessions(t)) : 0) : n > 0 ? Math.round(ladderPrice / n) : 0;
   const firstCount = slotDates(t.slots[0]).length;
   const countsDiffer = new Set(t.slots.map((x) => slotDates(x).length)).size > 1;
@@ -612,39 +615,42 @@ function TermForm({
   /** What the "Number of sessions" box shows: in Flexible it is one family's total across its slots
    *  (issues sheet 2 Nov: "40 sessions" when 20 over 10 weeks was meant), otherwise each slot's count. */
   const sessionsShown = flexible ? comboSessions(t) : firstCount;
+  const weeksShown = termWeeks(t.slots[0]);
+  /** Apply a Simple/Flexible or group change, keeping the sessions a family gets (see keepFamilyTotal). */
+  function reshape(next: Term) {
+    const r = keepFamilyTotal(t, next, wantedSessions.current, MAX_TERM_SESSIONS);
+    wantedSessions.current = r.wanted;
+    setT(r.term);
+  }
 
   /** Simple <-> Flexible. Going back to Simple with several groups needs them combined first. */
   function chooseMode(m: SlotMode) {
     if (m === t.slotMode) return;
     if (m === 'flexible') {
-      setT((x) => ({
-        ...x,
+      reshape({
+        ...t,
         slotMode: 'flexible',
-        groups: x.groups.map((g, i) => (i === 0 && g.name === DEFAULT_GROUP_NAME ? { ...g, name: '' } : g)),
-      }));
+        groups: t.groups.map((g, i) => (i === 0 && g.name === DEFAULT_GROUP_NAME ? { ...g, name: '' } : g)),
+      });
       return;
     }
     if (t.groups.length > 1) { setMergeAsk(true); return; }
-    setT((x) => ({ ...x, slotMode: 'simple' }));
+    reshape({ ...t, slotMode: 'simple' });
   }
   function mergeToSimple() {
-    setT((x) => {
-      const g = x.groups[0];
-      return { ...x, slotMode: 'simple', groups: [g], slots: sortSlots(x.slots.map((sl) => ({ ...sl, groupId: g.id })), [g.id]) };
-    });
+    const g = t.groups[0];
+    reshape({ ...t, slotMode: 'simple', groups: [g], slots: sortSlots(t.slots.map((sl) => ({ ...sl, groupId: g.id })), [g.id]) });
     setMergeAsk(false);
   }
   function addGroup() {
-    setT((x) => {
-      const tpl = x.slots[x.slots.length - 1];
-      const gid = newId();
-      const slot: TermSlot = { ...structuredClone(tpl), id: newId(), groupId: gid };
-      setOpenSlots((o) => new Set(o).add(slot.id));
-      return { ...x, groups: [...x.groups, { id: gid, name: '' }], slots: [...x.slots, slot] };
-    });
+    const tpl = t.slots[t.slots.length - 1];
+    const gid = newId();
+    const slot: TermSlot = { ...structuredClone(tpl), id: newId(), groupId: gid };
+    setOpenSlots((o) => new Set(o).add(slot.id));
+    reshape({ ...t, groups: [...t.groups, { id: gid, name: '' }], slots: [...t.slots, slot] });
   }
   function removeGroup(id: string) {
-    setT((x) => ({ ...x, groups: x.groups.filter((g) => g.id !== id), slots: x.slots.filter((sl) => sl.groupId !== id) }));
+    reshape({ ...t, groups: t.groups.filter((g) => g.id !== id), slots: t.slots.filter((sl) => sl.groupId !== id) });
   }
   function addSlotIn(groupId: string) {
     setT((x) => {
@@ -1007,14 +1013,18 @@ function TermForm({
                 setSessionsDraft(raw);
                 const n = Math.floor(Number(raw));
                 // Flexible: the box is the family's total, shared across its slots (one per group).
-                if (Number.isFinite(n) && n >= 1) setAllSessions(Math.min(MAX_TERM_SESSIONS, Math.max(1, Math.round(n / lanes))));
+                if (Number.isFinite(n) && n >= 1) {
+                  wantedSessions.current = n;
+                  setAllSessions(sessionsPerSlot(n, lanes, MAX_TERM_SESSIONS));
+                }
               }}
               onBlur={() => setSessionsDraft(null)}
               aria-label="Number of sessions"
             />
             <p className={cn('mt-1.5', hintCls)}>
               {sessionsShown > 0 && t.price > 0 && !countsDiffer ? `About SGD ${Math.round(t.price / sessionsShown)} each. ` : ''}
-              {flexible && firstCount > 0 ? `That is ${firstCount} in each of a family's ${t.groups.length} slots. ` : ''}
+              {sessionsShown > 0 && !countsDiffer ? `${sessionsShown} ${sessionsShown === 1 ? 'session' : 'sessions'} over ${weeksShown} ${weeksShown === 1 ? 'week' : 'weeks'}. ` : ''}
+              {flexible && lanes > 1 && firstCount > 0 ? `That is ${firstCount} in each of a family's ${lanes} slots. ` : ''}
               Applies to every slot. Each slot can still be set by weeks below.
             </p>
           </div>
