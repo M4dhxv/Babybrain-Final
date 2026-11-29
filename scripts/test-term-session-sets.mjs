@@ -5,7 +5,7 @@
  *   node scripts/test-term-session-sets.mjs
  */
 import assert from 'node:assert/strict';
-import { termSessionSets, withTermSessions } from '../frontends/parent/src/lib/termSessionSets.ts';
+import { bySoonestSession, termSessionSets, withTermSessions } from '../frontends/parent/src/lib/termSessionSets.ts';
 
 let passed = 0;
 const check = (name, run) => {
@@ -52,6 +52,22 @@ check('closed sessions are dropped, ordinary ones stay', () => {
 check('with no term rows and nothing closed, the page’s list is returned unchanged', () => {
   const loaded = [session('plain', 4)];
   assert.equal(withTermSessions(loaded, [], new Set()), loaded);
+});
+
+const aTerm = (name, created, dates) => ({ name, created_at: created, slots: [{ dates }] });
+const now = Date.parse('2027-01-10T00:00:00Z');
+const names = (list) => list.map((t) => t.name);
+
+check('a running term comes before next term, though next term was created later', () => {
+  const running = aTerm('running', '2026-10-01', ['2027-01-02T01:00:00Z', '2027-01-16T01:00:00Z']);
+  const next = aTerm('next', '2026-12-01', ['2027-03-02T01:00:00Z']);
+  assert.deepEqual(names(bySoonestSession([next, running], now)), ['running', 'next']);
+});
+
+check('a past session does not count, and a tie goes to the newer term', () => {
+  const old = aTerm('old', '2026-10-01', ['2027-01-01T01:00:00Z', '2027-02-01T01:00:00Z']);
+  const newer = aTerm('newer', '2026-11-01', ['2027-02-01T01:00:00Z']);
+  assert.deepEqual(names(bySoonestSession([old, newer], now)), ['newer', 'old']);
 });
 
 console.log(`\n${passed} checks passed`);

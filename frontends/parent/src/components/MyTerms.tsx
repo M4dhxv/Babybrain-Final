@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiPost } from "../lib/api";
+import { apiPost, ApiError } from "../lib/api";
 import { cleanRpcErrorMessage } from "../lib/errors";
 import { sgDateTime, sgDay } from "../lib/schedule";
 import { slotLabel, termsDb, withdrawalNotice, type WithdrawPolicy } from "../lib/terms";
@@ -372,10 +372,12 @@ export function MyTermsList({ terms, waiting = [], onChanged }: { terms: MyTerm[
     setBusy(true);
     setErr(null);
     try {
-      const { url } = await apiPost<{ url?: string }>("/api/terms/checkout", { group_id: t.groupId });
+      // Any credit with this vendor pays first, as it does by default when enrolling.
+      const { url } = await apiPost<{ url?: string }>("/api/terms/checkout", { group_id: t.groupId, use_credit: true });
       if (url) { window.location.href = url; return; }
-    } catch {
-      setErr("Could not start payment — please try again.");
+    } catch (e) {
+      // The server says why it refused (e.g. a sibling discount not yet earned).
+      setErr(e instanceof ApiError ? e.message : "Could not start payment — please try again.");
     }
     setBusy(false);
   }

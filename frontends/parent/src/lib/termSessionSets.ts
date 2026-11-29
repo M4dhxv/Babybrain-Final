@@ -21,6 +21,15 @@ export function termSessionSets(published: Tagged[], upcoming: Tagged[], publish
 }
 
 /**
+ * Terms in the order a parent should see them: the one with the soonest session still to come
+ * first, so a running term stands before next term. Ties go to the newest.
+ */
+export function bySoonestSession<T extends { created_at: string; slots: { dates: string[] }[] }>(terms: T[], now: number): T[] {
+  const next = (t: T) => Math.min(...t.slots.flatMap((s) => s.dates.map((d) => Date.parse(d))).filter((d) => d > now), Number.MAX_SAFE_INTEGER);
+  return [...terms].sort((a, b) => next(a) - next(b) || b.created_at.localeCompare(a.created_at));
+}
+
+/**
  * The page's sessions: what it loaded (its first 40 days), plus the term's later sessions, minus
  * closed ones. A session already loaded keeps the page's own row.
  */

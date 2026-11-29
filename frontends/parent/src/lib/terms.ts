@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 import type { PreviewSlot } from "./termsPreview";
 import type { ActivitySession } from "./database.types";
-import { termSessionSets } from "./termSessionSets";
+import { bySoonestSession, termSessionSets } from "./termSessionSets";
 
 /**
  * Published terms for one activity (migration 00243), as the parent booking
@@ -192,7 +192,7 @@ type TermRows = {
   spotRows: ActivitySession[];
 };
 
-/** Published terms with at least one session still to come, newest first.
+/** Published terms with at least one session still to come, soonest first.
  *  `spotsLeft` comes from the page's own upcoming-sessions read (which already
  *  subtracts bookings), keyed by session id, topped up here for the sessions
  *  past that read's reach (`termSessions`). */
@@ -277,7 +277,7 @@ function derive(rows: TermRows, spotsBySession: Map<string, number | null>): Liv
   const bySlot = new Map<string, SessionRow[]>();
   for (const s of rows.sessions) bySlot.set(s.term_slot_id, [...(bySlot.get(s.term_slot_id) ?? []), s]);
   const now = Date.now();
-  const terms: LiveTerm[] = rows.terms
+  const mapped = rows.terms
     .map((t) => ({
       id: t.id,
       name: t.name,
@@ -343,8 +343,8 @@ function derive(rows: TermRows, spotsBySession: Map<string, number | null>): Liv
         })
         .filter((s) => s.dates.some((d) => Date.parse(d) > now)),
     }))
-    .filter((t) => t.slots.length > 0)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .filter((t) => t.slots.length > 0);
+  const terms: LiveTerm[] = bySoonestSession(mapped, now)
     .map(({ created_at: _created, ...t }) => t)
     // 00275: what the term offers is what its groups offer. Prices lead with the cheapest group that offers it.
     .map((t): LiveTerm => {

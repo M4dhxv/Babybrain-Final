@@ -162,6 +162,26 @@ export async function POST(request: Request) {
     if (!enrols || enrols.length !== heldBy.size || enrols.some((e) => e.user_id !== user.id)) {
       return NextResponse.json({ error: 'Enrolment not found' }, { status: 404 });
     }
+    // A sibling discount (00244) is only earned once another child's place is paid, or is being
+    // paid for at full price in this same payment (00282).
+    const { data: unearned, error: siblingError } = await db.rpc('term_sibling_discount_unearned', {
+      p_user: user.id,
+      p_seat_ids: seatIds,
+    });
+    // PGRST202 = the database has not had 00282 yet; nothing to check there.
+    if (siblingError && siblingError.code !== 'PGRST202') {
+      console.error('[terms/checkout] term_sibling_discount_unearned failed:', siblingError.message);
+      return NextResponse.json({ error: 'Could not check the price. Please try again.' }, { status: 503 });
+    }
+    if (unearned === true) {
+      return NextResponse.json(
+        {
+          error:
+            'This price includes the sibling discount, so your other child’s place has to be paid first. Pay for that one under Bookings, then pay for this one. If you have withdrawn it, withdraw this place too and enrol again.',
+        },
+        { status: 409 }
+      );
+    }
     termChildren = countChildren(enrols as { child_id: string | null }[]);
     // If the vendor skipped a class after enrolment, those seats were
     // cancelled; charge only for the classes still held.
@@ -183,19 +203,32 @@ export async function POST(request: Request) {
   }
 
   // Credit with this vendor (00274): set aside what covers this enrolment, then only the rest is
-  // charged to the card. Term enrolments only; a trial or single session is paid in cash.
+  // charged to the card. Term enrolments only; a trial or single session takes make-up tokens
+  // (below).
   let creditCents = 0;
-  if (body.use_credit && kind === 'term' && groupId && totalCents > 0) {
-    const { data: applied, error: holdError } = await db.rpc('term_credit_hold', {
-      p_user: user.id,
-      p_group_id: groupId,
-      p_total_cents: totalCents,
-    });
-    if (holdError) {
-      console.error('[terms/checkout] term_credit_hold failed:', holdError.message);
+  if (kind === 'term' && groupId && totalCents > 0) {
+    // Replaces whatever an earlier, unfinished checkout of this booking set aside. Always called,
+    // even without use_credit: credit still held would be spent when the seats confirm, on top of
+    // a card charge for the full price.
+    const hold = async (upTo: number): Promise<number | null> => {
+      const { data: applied, error: holdError } = await db.rpc('term_credit_hold', {
+        p_user: user.id,
+        p_group_id: groupId,
+        p_total_cents: upTo,
+      });
+      if (holdError) {
+        console.error('[terms/checkout] term_credit_hold failed:', holdError.message);
+        return null;
+      }
+      return Math.min(upTo, Math.max(0, Number(applied ?? 0)));
+    };
+    let held = await hold(body.use_credit ? totalCents : 0);
+    // Stripe refuses a charge under 50c, so use a little less credit and leave 50c for the card.
+    if (held != null && totalCents - held > 0 && totalCents - held < 50) held = await hold(Math.max(totalCents - 50, 0));
+    if (held == null) {
       return NextResponse.json({ error: 'Could not apply your credit. Please try again.' }, { status: 503 });
     }
-    creditCents = Math.min(totalCents, Math.max(0, Number(applied ?? 0)));
+    creditCents = held;
   }
   // What the seats cost after term credit: they are stamped with it, so a later withdrawal
   // refunds exactly the cash that was taken (the credit comes back as credit).

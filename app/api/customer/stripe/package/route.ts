@@ -187,13 +187,18 @@ export async function POST(request: Request) {
     const db = admin as unknown as SupabaseClient;
     const { data: termRow } = await db
       .from('activity_sessions')
-      .select('term_slot_id, term_slots(terms(allow_packages))')
+      .select('term_slot_id, term_slots(offer_package, terms(allow_packages))')
       .eq('id', activitySessionId)
       .maybeSingle();
-    const termOf = (termRow as { term_slot_id: string | null; term_slots: { terms: { allow_packages: boolean } | null } | null } | null);
-    if (termOf?.term_slot_id && termOf.term_slots?.terms && !termOf.term_slots.terms.allow_packages) {
+    const termOf = (termRow as {
+      term_slot_id: string | null;
+      term_slots: { offer_package: boolean | null; terms: { allow_packages: boolean } | null } | null;
+    } | null);
+    // The group's own setting, else the term's (00275), as the booking gate reads it.
+    const takesPacks = termOf?.term_slots?.offer_package ?? termOf?.term_slots?.terms?.allow_packages;
+    if (termOf?.term_slot_id && takesPacks === false) {
       return NextResponse.json(
-        { error: 'This term doesn’t accept package credits. Enrol in the term, or book a single session instead.' },
+        { error: 'This class time doesn’t accept package credits. Enrol in the term, or book a single session instead.' },
         { status: 409 }
       );
     }

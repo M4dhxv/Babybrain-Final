@@ -383,7 +383,13 @@ export default function BookingPage() {
   const [termPicks, setTermPicks] = useState<Record<string, string>>({});
   // Packs are not offered where no running term accepts package credits.
   const packagesOpen = usePackagesOpen(activity?.id);
-  const liveTerm = liveTerms.find((t) => t.id === termId) ?? liveTerms[0] ?? null;
+  // Until one is picked: the soonest term that can still be joined (a running one, if it takes late
+  // joiners, before next term), else the soonest.
+  const liveTerm =
+    liveTerms.find((t) => t.id === termId) ??
+    liveTerms.find((t) => t.slots.some((s) => s.offers.term && liveQuote(t, s, activity?.booking_cutoff_minutes ?? null).joinable)) ??
+    liveTerms[0] ??
+    null;
   const termMode = termEligible && bookMode === "term";
   // A term trial or single books one place (book_term_class), so there is no number of tickets to choose.
   const termOneSeat = termEligible && (bookMode === "trial" || bookMode === "single");
