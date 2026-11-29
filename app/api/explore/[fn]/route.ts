@@ -62,6 +62,8 @@ const SEARCH_ARGS: Record<string, Check> = {
   p_limit: int(1, 500),
   p_offset: int(0, 5000),
   p_region_order: slugs(12),
+  // Explore's "Term available" filter (00257). Only ever sent as true.
+  p_terms_only: (v) => v === true,
 };
 
 function validate(fn: string, raw: unknown): Record<string, unknown> | null {

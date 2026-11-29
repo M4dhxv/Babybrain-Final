@@ -265,7 +265,7 @@ export default function BookingPage() {
   const [preselectPending, setPreselectPending] = useState(Boolean(wantSessionId));
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [dateKey, setDateKey] = useState<string | null>(null);
-  const [count, setCount] = useState(() => {
+  const [chosenCount, setCount] = useState(() => {
     const n = Number(getParam("count"));
     return Number.isInteger(n) && n >= 1 && n <= 20 ? n : 1;
   });
@@ -385,6 +385,9 @@ export default function BookingPage() {
   const packagesOpen = usePackagesOpen(activity?.id);
   const liveTerm = liveTerms.find((t) => t.id === termId) ?? liveTerms[0] ?? null;
   const termMode = termEligible && bookMode === "term";
+  // A term trial or single books one place (book_term_class), so there is no number of tickets to choose.
+  const termOneSeat = termEligible && (bookMode === "trial" || bookMode === "single");
+  const count = termOneSeat ? 1 : chosenCount;
   // Only the groups that offer the whole term can be enrolled in (00275). The quote still needs a group when
   // none does: the page then opens on whichever of trial, single or package is offered.
   const termSlots = (liveTerm?.slots ?? []).filter((s) => s.offers.term);
@@ -911,11 +914,11 @@ export default function BookingPage() {
   const coversDays = isMultiDay && selectedTicketType ? ticketDaysCovered(selectedTicketType.name) : null;
   const ticketCount = isMultiDay && coversDays === 1 ? count * Math.max(daysPicked.length, 1) : count;
   const total = price != null ? price * ticketCount : null;
-  // Add-ons apply to an ordinary native class paid per session. Wix events/classes and courses price
+  // Add-ons apply to an ordinary native class paid per session (a term booking can't carry them). Wix events/classes and courses price
   // people their own way, and a pack purchase books through its own route: people are added after.
   // The vendor offers additional people on this class at all (switched on, with prices).
   const addonsOffered =
-    addonOffers.length > 0 && activity?.allow_additional_people === true && !isEvent && !isCourse && !sessionId?.startsWith("wix:");
+    addonOffers.length > 0 && activity?.allow_additional_people === true && !termEligible && !isEvent && !isCourse && !sessionId?.startsWith("wix:");
   // Shown only when paying for the class directly: an additional person is never part of a pack, so a
   // parent who defaults to a pack credit sees the explanation below instead of the pickers.
   const addonsAvailable = addonsOffered && payWith === "single";
@@ -929,7 +932,8 @@ export default function BookingPage() {
   // ...and an age outside the add-on's range blocks payment until the person is moved to the right add-on.
   const addonAgeMismatch = addonsAvailable && anyAgeMismatch(addonOffers, addonQty, addonAges);
   // Companion mode: free people included with each ticket. Works with every way of paying, including packs.
-  const companionOn = activity?.companion_enabled === true && !isEvent && !isCourse && !sessionId?.startsWith("wix:");
+  // Not a whole-term enrolment, which has nowhere to keep them yet.
+  const companionOn = activity?.companion_enabled === true && !termMode && !isEvent && !isCourse && !sessionId?.startsWith("wix:");
   const companionSlots = Math.max(1, Math.min(4, activity?.companion_count ?? 1));
   const companionType: CompanionType = activity?.companion_type === "child" ? "child" : "adult";
   const companions = companionOn ? buildCompanions(count, companionSlots, companionNames, companionAges) : [];
@@ -1776,7 +1780,8 @@ export default function BookingPage() {
     try {
       const { url } = await apiPost<{ url?: string }>("/api/terms/checkout", {
         group_id: groupId,
-        ...(bookMode === "term" && termCredit && useCredit ? { use_credit: true } : {}),
+        // Term credit for a whole term; make-up tokens for a trial or single.
+        ...((bookMode === "term" && termCredit && useCredit) || (termOneSeat && creditApplyCents > 0) ? { use_credit: true } : {}),
       });
       if (url) { window.location.href = url; return; }
       setBusy(false);
@@ -1906,6 +1911,12 @@ export default function BookingPage() {
       return;
     }
     const d = data as { group_id: string; status: string };
+    // Companions (free, 00273) are saved against the seat just made, before any hand-off to Stripe.
+    if (companions.length > 0 && !(await saveCompanionsFor({ groupId: d.group_id }))) {
+      setBusy(false);
+      setErr("Your booking was started, but we couldn't save the companion details. Please try again.");
+      return;
+    }
     if (d.status === "waitlisted") {
       // The session, or its single places, are full: the child is on that
       // session's waitlist, free (00259). Nothing to pay; same page as any waitlist.
@@ -2001,8 +2012,8 @@ export default function BookingPage() {
   const termOneOffFull = termOneOffSpots != null && termOneOffSpots <= 0;
   // Make-up credit with this class's vendor: applies to a single session (native or Wix-linked) and to a
   // pack purchase. Not to a pack credit, a course, a ticketed event, a term enrolment (it has its own credit),
-  // a term trial / single session (charged by /api/terms/checkout) or a monthly-billed class.
-  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termMode && termOneOffUnit == null && !monthlyBilled;
+  // or a monthly-billed class. A term trial / single session takes them too (/api/terms/checkout).
+  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termMode && !termOneOffFull && !monthlyBilled;
   const vendorCredit = creditApplicable && activity?.provider_id ? credit.byProvider[activity.provider_id] ?? null : null;
   const baseCents = selectedPack ? selectedPack.price_cents : Math.round(((shownTotal ?? 0) + addonTotal) * 100);
   const creditApplyCents = spendMakeUp && vendorCredit ? creditToApply(baseCents, vendorCredit.cents) : 0;
@@ -2426,7 +2437,7 @@ export default function BookingPage() {
                           : <span>{bookChild?.name ?? "This child"} is already booked on this session — you can book again if you need a second place, and we&rsquo;ll check first.</span>}
                       </p>
                     )}
-                    {!termMode && (
+                    {!termMode && !termOneSeat && (
                     <section>
                       <h3 className="mb-2 text-xl font-black">{isMultiDay || isCourse ? "Number of children" : isEvent ? "Number of tickets" : "Number of tickets/passes"}</h3>
                       <div className="inline-grid grid-cols-3 overflow-hidden rounded-[10px] border border-[#DCD2D5] text-xl font-black">

@@ -7,6 +7,7 @@ import { appOrigin } from '@/lib/cors';
 import { sgDateTime } from '@/lib/format';
 import { computeSplit, getTerms } from '@/lib/commercials';
 import { confirmPaidBookingSeats } from '@/lib/confirm-paid-booking-seats';
+import { confirmCreditSeats, creditBalance, newHoldId, reserveCredit } from '@/lib/make-up-credit';
 import { MAX_TERM_CHECKOUT_SEATS, termSeatMetadata } from '@/lib/term-checkout-seats';
 import { countChildren, termLineItem, termWhen, weeklyTimes } from '@/lib/term-checkout-summary';
 
@@ -33,6 +34,10 @@ import { countChildren, termLineItem, termWhen, weeklyTimes } from '@/lib/term-c
  * vendor (migration 00274): body `use_credit: true` sets credit aside for this checkout
  * (term_credit_hold), the card is charged only the rest, and the credit is spent when the
  * seats are confirmed (term_credit_settle, from the webhook / reconcile / the free path).
+ *
+ * A trial or single session can be paid with the family's make-up tokens with this vendor
+ * (00276), exactly as an ordinary class is: `use_credit: true` holds them on the seats, and the
+ * database settles or returns them as the seats are confirmed or cancelled.
  *
  * Body: { group_id: string, use_credit?: boolean } or { booking_id: string } (one waitlist place)
  */
@@ -192,7 +197,7 @@ export async function POST(request: Request) {
     }
     creditCents = Math.min(totalCents, Math.max(0, Number(applied ?? 0)));
   }
-  // What the card is charged: the seats are stamped with it, so a later withdrawal
+  // What the seats cost after term credit: they are stamped with it, so a later withdrawal
   // refunds exactly the cash that was taken (the credit comes back as credit).
   const chargeCents = totalCents - creditCents;
 
@@ -241,7 +246,50 @@ export async function POST(request: Request) {
       ...(stillWaitlisted > 0 ? { wl: String(stillWaitlisted) } : {}),
     }).toString();
 
-  // Free (a term reduced to nothing, a free trial, or covered by credit): nothing to charge,
+  // Make-up tokens (00276), for a trial or single session. The seat keeps its full price and
+  // records how much of it credit covered, which is what the ledger and a later cancel read.
+  let makeUpCents = 0;
+  if (kind !== 'term' && chargeCents > 0) {
+    // Credit already held on a seat from an earlier, unfinished checkout counts whether or not
+    // the box is ticked this time: it is spent when the seat confirms, so the card must not
+    // also be charged for it.
+    const { data: heldRows } = await db.from('bookings').select('id, credit_cents').in('id', seatIds);
+    const existing = new Map(
+      ((heldRows ?? []) as { id: string; credit_cents: number | null }[]).map((r) => [r.id, Number(r.credit_cents ?? 0)])
+    );
+    makeUpCents = seatIds.reduce((n, id) => n + (existing.get(id) ?? 0), 0);
+    const providerId = activity?.provider_id ?? null;
+    if (body.use_credit && providerId) {
+      const balance = await creditBalance(admin, user.id, providerId);
+      // Keep the card at or above Stripe's 50c minimum unless credit covers everything.
+      let want = Math.min(chargeCents, makeUpCents + balance);
+      if (chargeCents - want > 0 && chargeCents - want < 50) want = Math.max(chargeCents - 50, makeUpCents);
+      let need = Math.max(want - makeUpCents, 0);
+      // The same split as the amounts stamped above.
+      const items = seatIds.map((id, i) => {
+        const cents = Math.min(Math.max(base + (i < extra ? 1 : 0) - (existing.get(id) ?? 0), 0), need);
+        need -= cents;
+        return { bookingId: id, cents };
+      });
+      const reserved = await reserveCredit(admin, { userId: user.id, providerId, holdId: newHoldId(), refKind: 'booking', items });
+      makeUpCents += reserved.total;
+    }
+  }
+  const cardCents = Math.max(chargeCents - makeUpCents, 0);
+
+  // Tokens cover everything: no card. Seat them (a waitlist claim is re-checked for room).
+  if (makeUpCents > 0 && cardCents === 0) {
+    const seated = await confirmCreditSeats(admin, seatIds);
+    if (seated.failed) {
+      return NextResponse.json({ error: 'Could not confirm the booking. Please try again.' }, { status: 503 });
+    }
+    if (seated.confirmedIds.length === 0) {
+      return NextResponse.json({ error: "That spot has been taken — you're still on the waitlist." }, { status: 409 });
+    }
+    return NextResponse.json({ url: `${successUrl}&credit=1`, credit_only: true });
+  }
+
+  // Free (a term reduced to nothing, a free trial, or covered by term credit): nothing to charge,
   // so settle the seats directly (and spend any credit set aside for them).
   if (chargeCents <= 0) {
     const { failed } = await confirmPaidBookingSeats(admin as never, {
@@ -270,8 +318,15 @@ export async function POST(request: Request) {
       {
         price_data: {
           currency: 'sgd' as const,
-          unit_amount: chargeCents,
-          product_data: { name: creditCents > 0 ? `${unitLabel} (after $${(creditCents / 100).toFixed(2)} credit)` : unitLabel },
+          unit_amount: cardCents,
+          product_data: {
+            name:
+              creditCents > 0
+                ? `${unitLabel} (after $${(creditCents / 100).toFixed(2)} credit)`
+                : makeUpCents > 0
+                  ? `${unitLabel} (after $${(makeUpCents / 100).toFixed(2)} make-up token)`
+                  : unitLabel,
+          },
         },
         quantity: 1,
       },
@@ -286,7 +341,8 @@ export async function POST(request: Request) {
       // too many for one value (500 characters), so it is written over several.
       ...(kind === 'term' ? termSeatMetadata(seatIds) : { seat_ids: seatIds.join(',') }),
       term_booking: kind,
-      ...(creditCents > 0 ? { credit_cents: String(creditCents) } : {}),
+      // What the card was not charged: term credit, or make-up tokens (never both).
+      ...(creditCents + makeUpCents > 0 ? { credit_cents: String(creditCents + makeUpCents) } : {}),
     },
     success_url: `${successUrl}&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${origin}/profile?tab=bookings&booking=cancelled`,
@@ -303,7 +359,8 @@ export async function POST(request: Request) {
       .maybeSingle();
     if (provider?.stripe_account_id && provider.payouts_enabled) {
       const terms = await getTerms(admin, activity.provider_id);
-      const split = computeSplit(chargeCents, terms);
+      // BabyBrain's cut is taken on the card part only, as for an ordinary class.
+      const split = computeSplit(cardCents, terms);
       connect = {
         payment_intent_data: {
           application_fee_amount: split.applicationFeeCents,

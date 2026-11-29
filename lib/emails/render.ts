@@ -670,6 +670,25 @@ const T: Record<string, Template> = {
     // was made good (refund withheld / make-up token / package credit).
     const bookingId = str(d, 'booking_id');
     const href = bookingId ? `/profile?tab=past&highlight=${encodeURIComponent(bookingId)}` : '/profile?tab=past';
+    // A vendor withdrawing a family from a term sends one of these for the whole term (00281).
+    const term = str(d, 'term_name');
+    if (term) {
+      const sessions = Number(d.sessions ?? 0);
+      const credit = Number(d.credit_cents ?? 0);
+      const reason = str(d, 'reason');
+      return wrap(ctx, 'Your place in the term has been cancelled 👶🧠',
+        p(greet(ctx.recipientName)) +
+        p(`${bold(str(d, 'provider_name') ?? 'The provider')} has cancelled ${str(d, 'child_name') ? `${bold(str(d, 'child_name') as string)}'s place` : 'your place'} in ${bold(term)} (${bold(str(d, 'activity_name') ?? 'your class')}). ${sessions === 1 ? '1 session has' : `${sessions} sessions have`} been cancelled.`) +
+        (reason ? p(`Reason given: ${bold(reason)}`) : '') +
+        (credit > 0
+          ? p(`${bold(`$${(credit / 100).toFixed(2)}`)} of make-up token has been added with this provider.`)
+          : str(d, 'refund_mode') === 'none'
+            ? p('No refund or make-up token was issued. If you have a question about this, please contact the provider.')
+            : '') +
+        p(`You can see the details in ${link(ctx, href, 'your past activities')}.`) +
+        p('As always, if you have any questions or feedback, please do not hesitate to reply to this email.') +
+        sign);
+    }
     return wrap(ctx, 'Unfortunately your session has been cancelled 👶🧠',
       p(greet(ctx.recipientName)) +
       p(`Unfortunately ${bold(str(d, 'activity_name') ?? 'your session')} has been cancelled${str(d, 'child_name') ? ` for ${bold(str(d, 'child_name') as string)}` : ''}. Any refund or make up token issuance follows the policy of ${bold(str(d, 'provider_name') ?? 'the provider')}.`) +
