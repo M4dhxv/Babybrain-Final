@@ -89,7 +89,7 @@ export function withdrawalNotice(
     return {
       tone: "none",
       title: "No withdrawals, no refund",
-      text: `You can't withdraw from this term online, and payment for it is non-refundable. If something changes, contact ${who}.`,
+      text: `You can't withdraw from this term once paid, it is non-refundable. If something changes, contact ${who}.`,
     };
   }
   if (p.mode === "none") {

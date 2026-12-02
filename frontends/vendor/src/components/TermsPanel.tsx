@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { Plus, Trash2, Pencil, CalendarRange, Info, ArrowLeft, Ticket, Package, Check, Users, Copy, Repeat, Hourglass } from 'lucide-react';
+import { Plus, Trash2, Pencil, CalendarRange, Info, ArrowLeft, Ticket, Check, Users, Copy, Repeat, Hourglass } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { NumberInput } from '@/components/ui/number-input';
@@ -17,7 +17,7 @@ import {
   fetchTermRoster, fetchTermSlotStats, nextTermFrom, openReenrolment, publicHolidaysIn, vendorWithdraw, SG_PUBLIC_HOLIDAYS,
   fetchTermWaitlist, fetchTermWaitlistCounts, offerSessionPlace, offerTermPlace, removeFromTermWaitlist, tellTermWaitlist,
   fetchTermWithdrawals, markTermRefund, slotOffersProblem, withdrawalNotice,
-  type SlotPolicy, type TermWithdrawal,
+  type TermWithdrawal,
   type RosterRow, type SlotMode, type SlotStats, type Term, type TermSlot, type TermStatusKey, type TermWaitCount, type TermWaitRow, type WithdrawMode,
 } from '@/lib/termsPreview';
 import { familyLanes, keepFamilyTotal, sessionsPerSlot } from '@/lib/termSessions';
@@ -94,13 +94,13 @@ function sortSlots(slots: TermSlot[], groupIds: string[]): TermSlot[] {
 /** Simple or Flexible: how parents choose. Chosen while the term is a draft. */
 function ModeSwitch({ mode, locked, onChange }: { mode: SlotMode; locked: boolean; onChange: (m: SlotMode) => void }) {
   const options: { id: SlotMode; title: string; body: string }[] = [
-    { id: 'simple', title: 'Simple', body: 'Parents pick one slot. One list, the way terms have always worked. A slot can run on more than one day.' },
-    { id: 'flexible', title: 'Flexible', body: 'Parents pick one slot from each group you make, for example one on Mon or Tue and one on Thu or Fri, and keep that pair every week.' },
+    { id: 'simple', title: 'Single per week', body: 'Add every session you offer. Parents pick one and are booked onto the same session each week.' },
+    { id: 'flexible', title: 'Multiple per week', body: 'Add sessions within groups. Parents pick one session from each group and are booked onto the same sessions each week.' },
   ];
   return (
     <div>
-      <label className={labelCls}>How do parents choose?</label>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="radiogroup" aria-label="How parents choose">
+      <label className={labelCls}>How can parents enrol?</label>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="radiogroup" aria-label="How parents enrol">
         {options.map((o) => {
           const on = mode === o.id;
           return (
@@ -207,22 +207,25 @@ function QuickAdd({ onCreate }: { onCreate: (days: number[], times: string[]) =>
 }
 
 /**
- * What one group (a weekly slot) offers, what it costs, and its booking policy (00275). Each group is
- * set on its own: parents are only shown what is switched on here, and the database refuses anything a
- * group does not offer. The rules shown are the database's own (slotOffersProblem).
+ * What one group (a weekly slot) offers and what it costs (00275). Each group is set on its own:
+ * parents are only shown what is switched on here, and the database refuses anything a group does not
+ * offer. The rules shown are the database's own (slotOffersProblem). The term's trial limit and the
+ * vendor's packages are shown here too, so each is in one place (issues 2 Dec). A group's own booking
+ * policy is no longer set here: its trial, single and package bookings follow the activity's policy
+ * (a policy saved on a group before keeps working).
  */
 function GroupOffers({
-  s, t, setSlot, flexible,
+  s, t, setSlot, setTerm, packs, flexible,
 }: {
   s: TermSlot;
   t: Term;
   setSlot: (id: string, patch: Partial<TermSlot>) => void;
+  setTerm: (patch: Partial<Term>) => void;
+  packs: Pack[] | undefined;
   flexible: boolean;
 }) {
   const set = (patch: Partial<TermSlot>) => setSlot(s.id, patch);
-  const setPolicy = (patch: Partial<SlotPolicy>) => set({ policy: { ...s.policy, ...patch } });
   const problem = slotOffersProblem(s);
-  const p = s.policy;
   const termPrice = flexible ? t.price : s.price ?? t.price;
   return (
     <div className="mt-4 rounded-xl border border-gray-200 bg-white p-4">
@@ -247,7 +250,7 @@ function GroupOffers({
           )}
         </div>
         <div className="border-t border-gray-100 pt-4">
-          <ToggleRow title="Trial session" hint="One session at an intro price, limited per child so it stays a trial." checked={s.offerTrial} onChange={(v) => set({ offerTrial: v })} />
+          <ToggleRow title="Trial session" hint="The number of sessions a parent can book per child at an introductory price." checked={s.offerTrial} onChange={(v) => set({ offerTrial: v })} />
           {s.offerTrial && (
             <div className="mt-3 grid grid-cols-1 gap-4 rounded-xl bg-gray-50 p-4 sm:grid-cols-2">
               <div>
@@ -255,60 +258,39 @@ function GroupOffers({
                 <NumberInput min="0" step="any" className={inputCls} value={String(s.trialPrice)} onChange={(e) => set({ trialPrice: Number(e.target.value) || 0 })} aria-label="Trial session price" />
               </div>
               <div>
-                <label className={labelCls}>Trial sessions allowed per child</label>
-                <NumberInput min="1" max="10" className={inputCls} value={String(t.trialLimit)} disabled aria-label="Trial sessions per child" />
-                <p className={cn('mt-1.5', hintCls)}>Set once for the whole term, under "Trial limit and sibling discount".</p>
+                {/* One limit for the whole term (the database counts trials per child), set here. */}
+                <label className={labelCls}>Trial sessions per child</label>
+                <NumberInput min="1" max="10" className={inputCls} value={String(t.trialLimit)} onChange={(e) => setTerm({ trialLimit: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} aria-label="Trial sessions per child" />
+                {t.slots.filter((x) => x.offerTrial).length > 1 && <p className={cn('mt-1.5', hintCls)}>The same for every group that offers a trial.</p>}
               </div>
             </div>
           )}
         </div>
         <div className="border-t border-gray-100 pt-4">
-          <ToggleRow title="Package credits" hint="Parents with a package can spend credits on any session of this group." checked={s.offerPackage} onChange={(v) => set({ offerPackage: v })} />
+          <ToggleRow title="Package credits" hint="Parents with a package can spend one credit to book one session of this group." checked={s.offerPackage} onChange={(v) => set({ offerPackage: v })} />
+          {s.offerPackage && (
+            <div className="mt-3 rounded-xl bg-gray-50 p-4">
+              {packs === undefined ? (
+                <p className={hintCls}>Loading your packages…</p>
+              ) : packs.length === 0 ? (
+                <p className={hintCls}>You have no active packages yet. Create one under Packages and it will be usable here.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {packs.map((pk) => {
+                    const limited = (pk.activity_ids ?? []).length > 0 && !(pk.activity_ids ?? []).includes(t.activityId);
+                    return (
+                      <span key={pk.id} className={cn('rounded-lg px-2.5 py-1.5 text-sm font-semibold', limited ? 'bg-gray-100 text-gray-400 line-through' : 'bg-purple-100 text-purple-950')} title={limited ? 'Limited to other activities' : undefined}>
+                        {pk.name} · {pk.credits} sessions · SGD {Math.round(pk.price_cents / 100)}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
       {problem && <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-[13px] font-semibold text-red-800">{problem}</p>}
-
-      <div className="mt-5 border-t border-gray-100 pt-4">
-        <label className={labelCls}>Booking policy for this group's sessions</label>
-        <SelectField className={inputCls} value={p.custom ? 'custom' : 'same'} onChange={(v) => setPolicy({ custom: v === 'custom' })} aria-label="Booking policy">
-          <Opt value="same">Same as the activity</Opt>
-          <Opt value="custom">Custom for this group</Opt>
-        </SelectField>
-        <p className={cn('mt-1.5', hintCls)}>
-          Applies to trial, single and package bookings of this group. Withdrawing from the whole term follows the term's "Withdrawing" setting instead.
-        </p>
-        {p.custom && (
-          <div className="mt-3 space-y-4 rounded-xl bg-gray-50 p-4">
-            <ToggleRow title="Parents can cancel" checked={p.allowCancellation} onChange={(v) => setPolicy({ allowCancellation: v })} />
-            {p.allowCancellation && (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className={labelCls}>Cancel up to (hours before)</label>
-                  <NumberInput min="0" className={inputCls} value={String(p.cancellationCutoffHours)} onChange={(e) => setPolicy({ cancellationCutoffHours: Math.max(0, Number(e.target.value) || 0) })} aria-label="Cancellation cutoff hours" />
-                </div>
-                <div>
-                  <label className={labelCls}>When they cancel</label>
-                  <SelectField className={inputCls} value={p.refundMode} onChange={(v) => setPolicy({ refundMode: v as 'refund' | 'none' })} aria-label="Refund mode">
-                    <Opt value="refund">They get a make-up credit</Opt>
-                    <Opt value="none">Non-refundable</Opt>
-                  </SelectField>
-                </div>
-              </div>
-            )}
-            <ToggleRow title="Parents can reschedule" checked={p.allowRescheduling} onChange={(v) => setPolicy({ allowRescheduling: v })} />
-            {p.allowRescheduling && (
-              <div className="sm:w-1/2">
-                <label className={labelCls}>Reschedule up to (hours before)</label>
-                <NumberInput min="0" className={inputCls} value={String(p.rescheduleCutoffHours)} onChange={(e) => setPolicy({ rescheduleCutoffHours: Math.max(0, Number(e.target.value) || 0) })} aria-label="Reschedule cutoff hours" />
-              </div>
-            )}
-            <div className="sm:w-1/2">
-              <label className={labelCls}>Booking closes (minutes before a session)</label>
-              <NumberInput min="0" max="20160" className={inputCls} value={String(p.bookingCutoffMinutes)} onChange={(e) => setPolicy({ bookingCutoffMinutes: Math.max(0, Math.min(20160, Number(e.target.value) || 0)) })} aria-label="Booking cutoff minutes" />
-            </div>
-          </div>
-        )}
-      </div>
     </div>
   );
 }
@@ -422,37 +404,41 @@ export function TermsPanel({
       <Info className="mt-0.5 h-4 w-4 shrink-0" />
       <span>
         A draft is only visible to you. Publishing puts every session on your schedule and opens the term to
-        parents; after that its days, times and venue are fixed.
+        parents.
       </span>
     </div>
   );
 
   if (!draft) {
+    // Always shown, with the button inside it, so its wording matches whether a term exists yet.
+    const newTermBox = (
+      <div className={cn('rounded-2xl border-2 border-dashed border-gray-300 text-center', terms.length === 0 ? 'p-10' : 'p-6')}>
+        {terms.length === 0 && <CalendarRange className="mx-auto h-9 w-9 text-gray-300" />}
+        <p className={cn('text-base font-bold text-gray-800', terms.length === 0 && 'mt-3')}>
+          {terms.length === 0 ? 'Start your first term' : 'Start another term'}
+        </p>
+        <p className={cn('mx-auto mt-1 max-w-xs', hintCls)}>
+          Set the slots and price, and choose whether parents can join mid-way.
+        </p>
+        <Button
+          onClick={() => setDraft(blankTerm(activityId, { price: defaultPrice, capacity: defaultCapacity, locationId: defaultLocationId }))}
+          className="mt-4 h-11 rounded-xl px-5 text-[15px] font-bold gradient-primary text-white hover:opacity-90"
+        >
+          <Plus className="mr-1.5 h-5 w-5" /> New term
+        </Button>
+      </div>
+    );
     return (
       <div className="space-y-5">
         {banner}
         <TermWithdrawals termIds={terms.map((t) => t.id)} />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h4 className="text-lg font-bold text-gray-900">Terms for {activityTitle}</h4>
-            <p className={hintCls}>Parents enrol once and are added to every session of the term.</p>
-          </div>
-          <Button
-            onClick={() => setDraft(blankTerm(activityId, { price: defaultPrice, capacity: defaultCapacity, locationId: defaultLocationId }))}
-            className="h-11 rounded-xl px-5 text-[15px] font-bold gradient-primary text-white hover:opacity-90"
-          >
-            <Plus className="mr-1.5 h-5 w-5" /> New term
-          </Button>
+        <div>
+          <h4 className="text-lg font-bold text-gray-900">Terms for {activityTitle}</h4>
+          <p className={hintCls}>Parents enrol once and are booked onto every session of that term.</p>
         </div>
 
         {terms.length === 0 ? (
-          <div className="rounded-2xl border-2 border-dashed border-gray-300 p-10 text-center">
-            <CalendarRange className="mx-auto h-9 w-9 text-gray-300" />
-            <p className="mt-3 text-base font-bold text-gray-800">Start your first term</p>
-            <p className={cn('mx-auto mt-1 max-w-xs', hintCls)}>
-              Bundle a block of weekly sessions, set the slots and price, and choose whether parents can join mid-way.
-            </p>
-          </div>
+          newTermBox
         ) : (
           <div className="space-y-3">
             {terms.map((t) => {
@@ -524,6 +510,7 @@ export function TermsPanel({
                 </div>
               );
             })}
+            {newTermBox}
           </div>
         )}
       </div>
@@ -577,6 +564,16 @@ function TermForm({
   const [openSlots, setOpenSlots] = useState<Set<string>>(() => new Set());
   const [mergeAsk, setMergeAsk] = useState(false);
   const flexible = t.slotMode === 'flexible';
+  // A published term (00283): days, times and venue can still change, but not how many sessions
+  // families paid for.
+  const live = term.status === 'published';
+  const [orig] = useState<Term>(() => normalizeTerm(term));
+  const whereOf = (s: TermSlot) =>
+    JSON.stringify([s.days, s.time, s.duration, s.start, s.skip ?? [], s.perDay, s.perDay ? s.dayTimes : {}, s.locationId || null]);
+  const movesSessions = live && t.slots.some((s) => {
+    const o = orig.slots.find((x) => x.id === s.id);
+    return o != null && whereOf(o) !== whereOf(s);
+  });
   const toggleOpen = (id: string) => setOpenSlots((x) => { const n2 = new Set(x); if (n2.has(id)) n2.delete(id); else n2.add(id); return n2; });
   // What the term allows is what its groups add up to (00275), so every edit re-derives it.
   const set = (patch: Partial<Term>) => setT((x) => normalizeTerm({ ...x, ...patch }));
@@ -606,6 +603,10 @@ function TermForm({
   // A Flexible family has one slot from each group, so a session passing in
   // each slot takes `lanes` sessions off at once and the price covers all of them.
   const lanes = familyLanes(t);
+  // Joining mid-term counts the sessions left in one slot. When every slot runs once a week that is a
+  // number of weeks, which is how vendors think of it, so it is worded that way.
+  const weekly = t.slots.length > 0 && t.slots.every((sl) => sl.days.length === 1);
+  const unit = weekly ? 'week' : 'session';
   const perClass = flexible ? (comboSessions(t) > 0 ? Math.round(ladderPrice / comboSessions(t)) : 0) : n > 0 ? Math.round(ladderPrice / n) : 0;
   const firstCount = slotDates(t.slots[0]).length;
   const countsDiffer = new Set(t.slots.map((x) => slotDates(x).length)).size > 1;
@@ -615,7 +616,6 @@ function TermForm({
   /** What the "Number of sessions" box shows: in Flexible it is one family's total across its slots
    *  (issues sheet 2 Nov: "40 sessions" when 20 over 10 weeks was meant), otherwise each slot's count. */
   const sessionsShown = flexible ? comboSessions(t) : firstCount;
-  const weeksShown = termWeeks(t.slots[0]);
   /** Apply a Simple/Flexible or group change, keeping the sessions a family gets (see keepFamilyTotal). */
   function reshape(next: Term) {
     const r = keepFamilyTotal(t, next, wantedSessions.current, MAX_TERM_SESSIONS);
@@ -859,8 +859,9 @@ function TermForm({
                               type="button"
                               key={m}
                               aria-pressed={on}
+                              disabled={live && !on}
                               onClick={() => {
-                                if (on) return;
+                                if (on || live) return;
                                 if (m === 'sessions') {
                                   setSlot(s.id, { count: Math.max(1, slotDates(s).length) });
                                 } else {
@@ -869,7 +870,7 @@ function TermForm({
                                   setSlot(s.id, { count: null, weeks: Math.max(1, Math.min(MAX_TERM_WEEKS, Math.ceil((spanDays + 1) / 7))) });
                                 }
                               }}
-                              className={cn('px-3 transition-colors', on ? 'bg-[#FA4D8D] text-white' : 'text-gray-600 hover:bg-gray-50')}
+                              className={cn('px-3 transition-colors', on ? 'bg-[#FA4D8D] text-white' : 'text-gray-600 hover:bg-gray-50', live && !on && 'opacity-40')}
                             >
                               {m === 'weeks' ? 'Weeks' : 'Sessions'}
                             </button>
@@ -877,13 +878,15 @@ function TermForm({
                         })}
                       </div>
                       {s.count != null ? (
-                        <NumberInput min="1" max={String(MAX_TERM_SESSIONS)} className={inputCls} value={String(s.count)} onChange={(e) => setSlot(s.id, { count: Math.max(1, Math.min(MAX_TERM_SESSIONS, Number(e.target.value) || 1)) })} aria-label="Number of sessions" />
+                        <NumberInput min="1" max={String(MAX_TERM_SESSIONS)} disabled={live} className={inputCls} value={String(s.count)} onChange={(e) => setSlot(s.id, { count: Math.max(1, Math.min(MAX_TERM_SESSIONS, Number(e.target.value) || 1)) })} aria-label="Number of sessions" />
                       ) : (
-                        <NumberInput min="1" max={String(MAX_TERM_WEEKS)} className={inputCls} value={String(s.weeks)} onChange={(e) => setSlot(s.id, { weeks: Math.max(1, Math.min(MAX_TERM_WEEKS, Number(e.target.value) || 1)) })} aria-label="Number of weeks" />
+                        <NumberInput min="1" max={String(MAX_TERM_WEEKS)} disabled={live} className={inputCls} value={String(s.weeks)} onChange={(e) => setSlot(s.id, { weeks: Math.max(1, Math.min(MAX_TERM_WEEKS, Number(e.target.value) || 1)) })} aria-label="Number of weeks" />
                       )}
                     </div>
                     <p className={cn('mt-1.5', hintCls)}>
-                      {s.count != null
+                      {live
+                        ? 'Fixed once a term is published. Changing the days moves the upcoming sessions, so the end date may shift.'
+                        : s.count != null
                         ? 'Runs until this many sessions have taken place. A skipped date pushes the end out.'
                         : 'Runs for this many weeks. Pick "Sessions" to set an exact number instead.'}
                     </p>
@@ -918,7 +921,7 @@ function TermForm({
                   <p className={cn('mt-1.5', hintCls)}>Term enrolments can fill the other {Math.max(0, s.capacity - s.singleCap)} of {s.capacity} seats.</p>
                 )}
 
-                <GroupOffers s={s} t={t} setSlot={setSlot} flexible={flexible} />
+                <GroupOffers s={s} t={t} setSlot={setSlot} setTerm={set} packs={packs} flexible={flexible} />
 
                 <div className="mt-4">
                   <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
@@ -997,7 +1000,7 @@ function TermForm({
             <input className={inputCls} value={t.name} placeholder="Term 4 · Saturday swim" onChange={(e) => set({ name: e.target.value })} aria-label="Term name" />
           </div>
           <div>
-            <label className={labelCls}>{flexible ? 'Price for the whole term (SGD per child, one slot from each group)' : 'Full term price (SGD per child)'}</label>
+            <label className={labelCls}>{flexible ? 'Price for the whole term (SGD per child, one session from each group)' : 'Full term price (SGD per child)'}</label>
             <NumberInput min="0" step="any" className={inputCls} value={String(t.price)} onChange={(e) => set({ price: Number(e.target.value) || 0 })} />
           </div>
           <div>
@@ -1006,6 +1009,7 @@ function TermForm({
               min="1"
               max={String(MAX_TERM_SESSIONS)}
               className={inputCls}
+              disabled={live}
               value={sessionsDraft ?? (countsDiffer ? '' : String(sessionsShown))}
               placeholder={countsDiffer ? 'Differs by slot' : undefined}
               onChange={(e) => {
@@ -1022,16 +1026,13 @@ function TermForm({
               aria-label="Number of sessions"
             />
             <p className={cn('mt-1.5', hintCls)}>
-              {sessionsShown > 0 && t.price > 0 && !countsDiffer ? `About SGD ${Math.round(t.price / sessionsShown)} each. ` : ''}
-              {sessionsShown > 0 && !countsDiffer ? `${sessionsShown} ${sessionsShown === 1 ? 'session' : 'sessions'} over ${weeksShown} ${weeksShown === 1 ? 'week' : 'weeks'}. ` : ''}
-              {flexible && lanes > 1 && firstCount > 0 ? `That is ${firstCount} in each of a family's ${lanes} slots. ` : ''}
-              Applies to every slot. Each slot can still be set by weeks below.
+              {sessionsShown > 0 && t.price > 0 && !countsDiffer ? `About SGD ${Math.round(t.price / sessionsShown)} each.` : ''}
             </p>
           </div>
           <div className="border-t border-gray-100 pt-5 sm:col-span-2">
             <ToggleRow
               title="Early price"
-              hint="Offer a lower price to families who enrol by a date. After that day the normal price applies again."
+              hint="Offer a lower price to families who enrol by a certain date. After that date the full price applies."
               checked={t.earlyPrice != null}
               onChange={(v) => set(v ? { earlyPrice: Math.max(0, Math.round(t.price * 0.9)) } : { earlyPrice: null, earlyUntil: null })}
             />
@@ -1050,30 +1051,46 @@ function TermForm({
                     ? 'The early price has to be lower than the full term price.'
                     : !t.earlyUntil
                       ? "Choose the last day, or the early price won't be saved."
-                      : `Families who enrol up to and including ${fmtShort(t.earlyUntil)} pay SGD ${t.earlyPrice} (SGD ${Math.round((t.price - t.earlyPrice) * 100) / 100} off). From the next day the price is back to SGD ${t.price}.${flexible ? '' : ' A slot with its own price gets the same amount off.'} A family that has started enrolling keeps the price they were shown.`}
+                      : `Families who enrol up to and including ${fmtShort(t.earlyUntil)} pay SGD ${t.earlyPrice} (SGD ${Math.round((t.price - t.earlyPrice) * 100) / 100} off). From the next day the price is back to SGD ${t.price}.${!flexible && t.slots.some((sl) => sl.price != null) ? ` Sessions with their own price also get SGD ${Math.round((t.price - t.earlyPrice) * 100) / 100} off.` : ''}`}
                 </p>
+              </div>
+            )}
+          </div>
+          {/* Term-wide money settings live here, once (issues 2 Dec: not repeated per group). */}
+          <div className="border-t border-gray-100 pt-5 sm:col-span-2">
+            <ToggleRow
+              title="Sibling discount"
+              hint="Money off the term for the second and later child a parent enrols."
+              checked={t.siblingDiscountPct > 0}
+              onChange={(v) => set({ siblingDiscountPct: v ? 10 : 0 })}
+            />
+            {t.siblingDiscountPct > 0 && (
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls}>Discount (%)</label>
+                  <NumberInput min="1" max="100" className={inputCls} value={String(t.siblingDiscountPct)} onChange={(e) => set({ siblingDiscountPct: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} aria-label="Sibling discount percent" />
+                </div>
+                <div className="flex items-end">
+                  <p className={hintCls}>
+                    {t.price > 0 ? `A second child pays SGD ${Math.round(t.price * (100 - t.siblingDiscountPct)) / 100} instead of SGD ${t.price}.` : 'Applies to the term price.'}
+                  </p>
+                </div>
               </div>
             )}
           </div>
         </div>
       </Section>
 
-      <Section
-        n={2}
-        title={flexible ? 'Groups and slots' : 'Slots'}
-        subtitle={flexible
-          ? 'Parents pick one slot from each group and keep that pair every week. Name each group so parents know what they are choosing.'
-          : 'Parents pick one slot when they enrol and come on all of its days. Add a slot for each day and time you offer.'}
-      >
+      <Section n={2} title="Sessions">
         <ModeSwitch mode={t.slotMode} locked={term.status === 'published'} onChange={chooseMode} />
         {mergeAsk && (
           <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
             <p className="text-sm font-bold text-amber-950">
-              Simple has one list of slots. Your {t.groups.length} groups will be combined into one list of {t.slots.length} slots, and parents will pick just one.
+              Single per week has one list of sessions. Your {t.groups.length} groups will be combined into one list of {t.slots.length} sessions, and parents will pick just one.
             </p>
             <div className="flex gap-2">
               <Button type="button" onClick={mergeToSimple} className="h-9 rounded-lg px-4 text-sm font-bold gradient-primary text-white hover:opacity-90">Combine into one list</Button>
-              <Button type="button" variant="outline" onClick={() => setMergeAsk(false)} className="h-9 rounded-lg px-4 text-sm font-semibold">Stay Flexible</Button>
+              <Button type="button" variant="outline" onClick={() => setMergeAsk(false)} className="h-9 rounded-lg px-4 text-sm font-semibold">Keep multiple per week</Button>
             </div>
           </div>
         )}
@@ -1218,8 +1235,8 @@ function TermForm({
           <>
             <div className="flex flex-wrap items-center gap-3 text-[15px] font-semibold text-gray-800">
               Stop taking enrolments when
-              <NumberInput min="1" className={cn(inputCls, 'w-24 text-center')} value={String(t.minLeft)} onChange={(e) => set({ minLeft: Math.max(1, Number(e.target.value) || 1) })} aria-label="Sessions left" />
-              sessions are left
+              <NumberInput min="1" className={cn(inputCls, 'w-24 text-center')} value={String(t.minLeft)} onChange={(e) => set({ minLeft: Math.max(1, Number(e.target.value) || 1) })} aria-label={weekly ? 'Weeks left' : 'Sessions left'} />
+              {weekly ? 'weeks are left' : flexible ? 'sessions are left in each group' : 'sessions are left'}
             </div>
             <div className="border-t border-gray-100 pt-5">
               <ToggleRow
@@ -1244,7 +1261,7 @@ function TermForm({
             <div className="rounded-xl bg-gray-50 p-4">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-bold text-gray-800">
-                  What a parent pays, by when they join <span className="font-normal text-gray-500">({flexible ? `${comboSessions(t)} sessions across their ${t.groups.length} slots` : `${n} sessions`}, SGD {ladderPrice})</span>
+                  What a parent pays, by when they join <span className="font-normal text-gray-500">({flexible ? `${comboSessions(t)} sessions across their ${t.groups.length} group${t.groups.length === 1 ? '' : 's'}` : `${n} sessions`}, SGD {ladderPrice})</span>
                 </span>
                 {t.slots.length > 1 && !flexible && (
                   <SelectField className="h-9 w-auto min-w-[9rem] rounded-lg border border-gray-300 px-3 text-sm font-semibold" value={String(ladderIdx)} onChange={(v) => setLadderIdx(Number(v))} aria-label="Show the price ladder for slot">
@@ -1256,96 +1273,21 @@ function TermForm({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {Array.from({ length: lastJoin + 1 }, (_, k) => (
                   <div key={k} className="grid grid-cols-[1fr_auto_4.5rem] items-baseline gap-3 rounded-lg bg-teal-100 px-3 py-1.5 text-sm tabular-nums text-teal-950">
-                    <span>{k === 0 ? 'Before session 1' : `After session ${k}`}</span>
+                    <span>{k === 0 ? `Before ${unit} 1` : `After ${unit} ${k}`}</span>
                     <strong className="text-right font-bold">SGD {priceAfter({ ...t, price: ladderPrice }, k * lanes)}</strong>
-                    <span className="text-right text-teal-800/70">{n - k} left{flexible ? ' in each' : ''}</span>
+                    <span className="text-right text-teal-800/70">{n - k} left{flexible ? ' in each group' : ''}</span>
                   </div>
                 ))}
               </div>
               <p className={cn('mt-2', hintCls)}>
-                {n > 0 ? `Term enrolment closes after session ${lastJoin}. ` : ''}Trial, single and package bookings are separate and unaffected.
+                {n > 0 ? `Term enrolment closes after ${unit} ${lastJoin}. ` : ''}Trial, single and package bookings are separate and unaffected.
               </p>
             </div>
           </>
         )}
       </Section>
 
-      <Section n={4} title="Trial limit and sibling discount" subtitle="Term-wide settings. Which groups offer a trial, single sessions or packages is set on each group above.">
-        {t.allowTrial ? (
-          <div className="grid grid-cols-1 gap-4 rounded-xl bg-gray-50 p-4 sm:grid-cols-2">
-            <div>
-              <label className={labelCls}>Trial sessions allowed per child</label>
-              <NumberInput min="1" max="10" className={inputCls} value={String(t.trialLimit)} onChange={(e) => set({ trialLimit: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} aria-label="Trial sessions per child" />
-              <p className={cn('mt-1.5', hintCls)}>Counted per child across all of your terms. Where a group offers a trial, single sessions open once a child has used theirs.</p>
-            </div>
-          </div>
-        ) : (
-          <p className={hintCls}>No group offers a trial session, so there is no trial limit to set. Switch a trial on for a group above to set one.</p>
-        )}
-
-        <div className="border-t border-gray-100 pt-5">
-          <ToggleRow
-            title="Sibling discount"
-            hint="Money off the term for the second and later child a parent enrols."
-            checked={t.siblingDiscountPct > 0}
-            onChange={(v) => set({ siblingDiscountPct: v ? 10 : 0 })}
-          />
-          {t.siblingDiscountPct > 0 && (
-            <div className="mt-4 grid grid-cols-1 gap-4 rounded-xl bg-gray-50 p-4 sm:grid-cols-2">
-              <div>
-                <label className={labelCls}>Discount (%)</label>
-                <NumberInput min="1" max="100" className={inputCls} value={String(t.siblingDiscountPct)} onChange={(e) => set({ siblingDiscountPct: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} aria-label="Sibling discount percent" />
-              </div>
-              <div className="flex items-end">
-                <p className={hintCls}>
-                  {t.price > 0 ? `A second child pays SGD ${Math.round(t.price * (100 - t.siblingDiscountPct)) / 100} instead of SGD ${t.price}.` : 'Applies to the term price.'}
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
-      </Section>
-
-      <Section n={5} title="Packages" subtitle="Which groups accept package credits is set on each group above.">
-        {(() => {
-          const open = t.slots.filter((x) => x.offerPackage).length;
-          const limited = (packs ?? []).filter((p) => (p.activity_ids ?? []).includes(t.activityId));
-          return (
-            <>
-              {open === 0 ? (
-                <p className="rounded-xl bg-amber-50 px-4 py-3 text-[13px] font-semibold text-amber-900">
-                  {limited.length > 0
-                    ? `${limited.length === 1 ? '1 of your packs is' : `${limited.length} of your packs are`} limited to this activity and can't be used here: ${limited.map((p) => p.name).join(', ')}. `
-                    : ''}
-                  No group of this term accepts package credits. If no running term of this activity does, it is greyed out on the Packages page and parents aren't offered packs for it.
-                </p>
-              ) : (
-                <p className={hintCls}>{open} of {t.slots.length} group{t.slots.length === 1 ? '' : 's'} accept package credits.</p>
-              )}
-              <div className="rounded-xl bg-gray-50 p-4">
-                <div className="mb-2 flex items-center gap-2 text-sm font-bold text-gray-800">
-                  <Package className="h-4 w-4" /> Your active packages
-                </div>
-                {packs === undefined ? (
-                  <p className={hintCls}>Loading your packages…</p>
-                ) : packs.length === 0 ? (
-                  <p className={hintCls}>You have no active packages yet. Create one under Packages and it will be usable here.</p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {packs.map((p) => (
-                      <span key={p.id} className="rounded-lg bg-purple-100 px-2.5 py-1.5 text-sm font-semibold text-purple-950">
-                        {p.name} · {p.credits} sessions · SGD {Math.round(p.price_cents / 100)}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          );
-        })()}
-      </Section>
-
-      <Section n={6} title="Withdrawing" subtitle="Whether a family can leave before the term starts, and what they get back. Once it has started they can't withdraw or cancel sessions online: they ask you.">
+      <Section n={4} title="Withdrawing" subtitle="Whether a family can leave before the term starts, and what they get back. Once it has started they can't withdraw or cancel sessions online: they ask you.">
         {(() => {
           // A published term keeps the policy its families enrolled under. One with no policy yet
           // (an older term) can still be given one.
@@ -1354,7 +1296,7 @@ function TermForm({
           const choose = (c: 'no' | WithdrawMode) =>
             set(c === 'no' ? { withdrawSet: true, withdrawAllowed: false } : { withdrawSet: true, withdrawAllowed: true, withdrawMode: c });
           const options: { id: 'no' | WithdrawMode; title: string; text: string }[] = [
-            { id: 'no', title: 'No withdrawals', text: "Parents can't withdraw online. They contact you, and you can withdraw them from your portal." },
+            { id: 'no', title: 'No withdrawals, no refund', text: "Parents can't withdraw themselves. They may contact you, and, if you wish, you can withdraw them from your profile and choose whether or not they receive a refund." },
             { id: 'money', title: 'Withdraw: money back, less processing fee', text: "They get what they paid less Stripe's processing fee. You process the refund by hand and record it here." },
             { id: 'credit', title: 'Withdraw: credit for another term', text: 'They get a dollar credit with you, spendable on any later term, for a number of days you choose.' },
             { id: 'none', title: 'Withdraw: no refund', text: "They can leave, but get nothing back. Parents see a no-refund disclaimer beside the booking button." },
@@ -1427,10 +1369,20 @@ function TermForm({
         </div>
       </section>
 
+      {movesSessions && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Saving moves this term&rsquo;s upcoming sessions to the new days, times or venue. Sessions that have
+            already happened stay as they were, and families keep the same number of sessions. Each family
+            booked on them gets one email and notification about the change.
+          </span>
+        </div>
+      )}
       {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       <div className="flex flex-wrap justify-end gap-3">
         {/* A published term can't go back to being a draft, so it only saves
-            its changes (seats, prices, the single-session cap). */}
+            its changes (days, times, venue, seats, prices, the single-session cap). */}
         {term.status === 'published' ? (
           <Button onClick={() => submit('published')} className="h-12 rounded-xl px-6 text-[15px] font-bold gradient-primary text-white hover:opacity-90">
             Save changes

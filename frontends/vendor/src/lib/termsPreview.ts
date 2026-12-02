@@ -500,10 +500,17 @@ export async function saveTerm(t: Term): Promise<void> {
     if (t.slots.some((s) => !known.has(s.id))) {
       throw new Error('Slots can\u2019t be added to a published term. Start a new term for a new slot.');
     }
-    const fixed = (s: TermSlot) => JSON.stringify([slotRow(t.id, s, 0).pattern, s.locationId || null]);
-    const was = new Map(before.slots.map((s) => [s.id, fixed(s)]));
-    if (t.slots.some((s) => was.get(s.id) !== fixed(s))) {
-      throw new Error('A published term\u2019s days, times and venue are fixed. Cancel a session from the schedule instead, or start a new term.');
+    // Days, times and venue (00283): moved on the upcoming sessions in one go, so each family gets
+    // one email for the whole term. First, so a refused change saves nothing else.
+    const where = (s: TermSlot) => JSON.stringify([slotRow(t.id, s, 0).pattern, s.locationId || null]);
+    const was = new Map(before.slots.map((s) => [s.id, where(s)]));
+    const moved = t.slots.filter((s) => was.get(s.id) !== where(s));
+    if (moved.length) {
+      const { error } = await db.rpc('edit_published_term', {
+        p_term_id: t.id,
+        p_slots: moved.map((s) => ({ id: s.id, pattern: slotRow(t.id, s, 0).pattern, location_id: s.locationId || null })),
+      });
+      if (error) throw error;
     }
     for (const g of t.groups) {
       const { error } = await db.from('term_slot_groups').update({ name: g.name.trim() || 'Group' }).eq('id', g.id);
@@ -1224,7 +1231,7 @@ export function withdrawalNotice(
     return {
       tone: 'none',
       title: 'No withdrawals, no refund',
-      text: `You can't withdraw from this term online, and payment for it is non-refundable. If something changes, contact ${who}.`,
+      text: `You can't withdraw from this term once paid, it is non-refundable. If something changes, contact ${who}.`,
     };
   }
   if (p.mode === 'none') {

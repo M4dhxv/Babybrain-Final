@@ -1,5 +1,6 @@
 /**
- * What saving a PUBLISHED term writes to one of its slots. Days, times, venue and group are fixed;
+ * What saving a PUBLISHED term writes to one of its slots. Days, times and venue go through
+ * edit_published_term (00283) instead, and the group is fixed;
  * everything else the form lets a vendor change must be written. Pure, so
  * scripts/test-term-slot-update.mjs can run it.
  */
