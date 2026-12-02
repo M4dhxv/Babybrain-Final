@@ -563,6 +563,8 @@ export default function ActivitiesPage() {
     id: string; starts_at: string; ends_at: string; capacity: number | null; booked: number; waitlisted: number;
     price: number | null;
     teacher_name: string | null; studio: string | null;
+    /** This session's own venue; null = the activity's venue. */
+    location_id: string | null;
     /* QA 04/09: pause is per-session as well as per-activity (migration 00084),
        so a week the teacher is away can be closed without shutting the class. */
     bookings_paused: boolean;
@@ -686,6 +688,8 @@ export default function ActivitiesPage() {
      are now editable too; changing any of them rewrites starts_at/ends_at. */
   const [sessEditForm, setSessEditForm] = useState({
     date: '', time: '', duration: '45', capacity: '', teacher: '', studio: '', price: '',
+    // The venue shown when the row opened, so Save only writes (and notifies about) a real change.
+    location: '', locationWas: '',
     policy: inheritSessPolicy,
   });
   const [sessEditError, setSessEditError] = useState<string | null>(null);
@@ -930,7 +934,7 @@ export default function ActivitiesPage() {
   async function loadSessions(activityId: string, seq: number = scheduleOpenSeq.current) {
     const { data: sess } = await supabase
       .from('activity_sessions')
-      .select('id, starts_at, ends_at, capacity, teacher_name, studio, price, bookings_paused, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
+      .select('id, starts_at, ends_at, capacity, teacher_name, studio, location_id, price, bookings_paused, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
       .eq('activity_id', activityId)
       // A class the vendor cancelled on Wix is marked cancelled by the sync
       // (cancel_wix_session); it is gone, so it doesn't belong in the schedule.
@@ -1106,6 +1110,8 @@ export default function ActivitiesPage() {
       teacher: s.teacher_name ?? '',
       studio: s.studio ?? '',
       price: s.price != null ? String(s.price) : '',
+      location: s.location_id ?? scheduleFor?.location_id ?? '',
+      locationWas: s.location_id ?? scheduleFor?.location_id ?? '',
       policy: {
         mode: hasOverride ? 'custom' : 'inherit',
         allow_cancellation: s.allow_cancellation ?? scheduleFor?.allow_cancellation ?? true,
@@ -1177,10 +1183,16 @@ export default function ActivitiesPage() {
       teacher_name: sessEditForm.teacher.trim() || null,
       studio: sessEditForm.studio.trim() || null,
       // Same price as the activity's -> store null (inherit), so a later
-      // activity price change carries this session with it. The session's venue
-      // is left exactly as it is (it is the activity's venue; older sessions keep theirs).
+      // activity price change carries this session with it.
       // A term session's price is set by its term, so it is never written from here.
       ...(isTermSession(id) ? {} : { price: sessionPriceOverride(sessEditForm.price, scheduleFor.price, scheduleIsWixEvent) }),
+      // The venue is written only when the vendor picked a different one: notify_session_rescheduled
+      // (00209) tells every booked family about a location_id change, so rewriting an unchanged
+      // venue (null -> the activity's own) would send them an empty "details changed" notice.
+      // This covers a term session too: it moves only this date, not the rest of the term.
+      ...(sessEditForm.location && sessEditForm.location !== sessEditForm.locationWas
+        ? { location_id: sessEditForm.location === scheduleFor.location_id ? null : sessEditForm.location }
+        : {}),
       ...sessPolicyPayload(sessEditForm.policy),
     }).eq('id', id);
     setSavingSessEdit(false);
@@ -4266,6 +4278,19 @@ export default function ActivitiesPage() {
                           <input placeholder="e.g. Ms Tan" className={inputCls} value={sessEditForm.teacher} onChange={(e) => setSessEditForm({ ...sessEditForm, teacher: e.target.value })} aria-label="Session teacher" />
                         </label>
                         <input placeholder="Studio (N/A if blank)" className={inputCls} value={sessEditForm.studio} onChange={(e) => setSessEditForm({ ...sessEditForm, studio: e.target.value })} />
+                        {/* A private session at the family's home (00175) has no venue to pick. */}
+                        {!scheduleFor?.is_custom_location && locations.length > 0 && (
+                          <label className="block col-span-2">
+                            <span className="mb-1 block text-xs text-gray-500">Venue</span>
+                            <SelectField className={inputCls} value={sessEditForm.location} onChange={(v) => setSessEditForm({ ...sessEditForm, location: v })} placeholder="Select a venue" aria-label="Session venue">
+                              {!sessEditForm.locationWas && <Opt value="">Select a venue</Opt>}
+                              {locations.map((l) => <Opt key={l.id} value={l.id}>{l.name}</Opt>)}
+                            </SelectField>
+                            {s.term_slot_id && (
+                              <span className="mt-1 block text-xs text-gray-500">Changes this date only. To move every upcoming session of the term, edit the term.</span>
+                            )}
+                          </label>
+                        )}
                         <label className="block">
                           <span className="mb-1 block text-xs text-gray-500">Price (SGD)</span>
                           <NumberInput
@@ -4298,7 +4323,7 @@ export default function ActivitiesPage() {
                               edits don't trigger it (the DB trigger only watches starts_at
                               and location_id), so this line only promises what actually
                               fires. */}
-                          {s.booked} {s.booked > 1 ? 'have' : 'has'} booked this session — moving it automatically notifies them.
+                          {s.booked} {s.booked > 1 ? 'have' : 'has'} booked this session. Changing its date, time or venue automatically notifies them.
                         </p>
                       )}
                       <div className="flex gap-2">
@@ -4326,6 +4351,9 @@ export default function ActivitiesPage() {
                           {Math.round((new Date(s.ends_at).getTime() - new Date(s.starts_at).getTime()) / 60000)} mins
                           {' · '}{s.capacity != null ? `${s.capacity} spots` : 'Unlimited'}
                           {' · '}{s.booked} booked{s.waitlisted > 0 ? ` · ${s.waitlisted} waitlisted` : ''}
+                          {s.location_id && s.location_id !== scheduleFor?.location_id && (
+                            <>{' · '}<span className="text-blue-700">{locations.find((l) => l.id === s.location_id)?.name ?? 'Other venue'}</span></>
+                          )}
                           {/* What it really costs (weekday prices included), when that isn't the activity's own price. */}
                           {(() => {
                             const eff = sessEffectivePrice(s);
@@ -4367,7 +4395,7 @@ export default function ActivitiesPage() {
                         )}
                         {!scheduleIsWix && (
                           <>
-                            <button onClick={() => startEditSess(s)} className="p-1.5 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-700" title="Edit teacher / studio">
+                            <button onClick={() => startEditSess(s)} className="p-1.5 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-700" title="Edit this session">
                               <Pencil className="w-4 h-4" />
                             </button>
                             <button onClick={() => setRemoveSessTarget(s)} className="p-1.5 rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-600" title={s.booked + s.waitlisted > 0 ? 'Cancel session' : 'Remove session'}>
