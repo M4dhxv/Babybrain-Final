@@ -49,6 +49,12 @@ const str = (d: EmailData, k: string): string | undefined => {
   return v == null || v === '' ? undefined : String(v);
 };
 
+/** What a make-up token notification is worth, e.g. "$25.00" (00276); undefined for one sent before tokens carried an amount. */
+const tokenAmount = (d: EmailData): string | undefined => {
+  const c = Number(d.amount_cents);
+  return Number.isFinite(c) && c > 0 ? `${(c / 100).toFixed(2)}` : undefined;
+};
+
 const greet = (name?: string | null) => `Hi ${name ? esc(name) : 'there'} 👋`;
 const p = (html: string) => `<p style="margin:0 0 16px">${html}</p>`;
 const bold = (t: string) => `<strong style="color:#4a4a4a">${esc(t)}</strong>`;
@@ -167,6 +173,27 @@ function calendarButton(d: EmailData, ctx: EmailCtx): string {
   if (venue) q.set('v', venue);
   const href = `${ctx.appUrl}/api/public/calendar?${q.toString()}`;
   return `<p style="margin:0 0 20px"><a href="${esc(href)}" style="display:inline-block;background:${PINK};color:#ffffff;font-weight:600;font-size:16px;text-decoration:none;padding:14px 28px;border-radius:11px">📅 Add to calendar</a></p>`;
+}
+
+/** Every class of a term in one calendar link: base64url JSON for
+ *  /api/public/calendar?d= (60 events, 8000 characters at most). The venue is
+ *  dropped, then later classes, if the link would be too long. */
+function termCalendarButton(d: EmailData, ctx: EmailCtx): string {
+  const sessions = Array.isArray(d.sessions) ? (d.sessions as { s?: string; e?: string }[]) : [];
+  const title = [str(d, 'activity_name'), str(d, 'term_name')].filter(Boolean).join(' · ');
+  if (!title || sessions.length === 0) return '';
+  const venue = str(d, 'calendar_venue') ?? str(d, 'address');
+  const encode = (list: typeof sessions, withVenue: boolean) =>
+    Buffer.from(JSON.stringify(list.map((x) => ({ t: title, s: x.s, e: x.e, ...(withVenue && venue ? { v: venue } : {}) }))), 'utf8').toString('base64url');
+  let list = sessions.slice(0, 60);
+  let enc = encode(list, true);
+  if (enc.length > 8000) enc = encode(list, false);
+  while (enc.length > 8000 && list.length > 1) {
+    list = list.slice(0, Math.floor(list.length * 0.8));
+    enc = encode(list, false);
+  }
+  const href = `${ctx.appUrl}/api/public/calendar?d=${enc}`;
+  return `<p style="margin:0 0 20px"><a href="${esc(href)}" style="display:inline-block;background:${PINK};color:#ffffff;font-weight:600;font-size:16px;text-decoration:none;padding:14px 28px;border-radius:11px">📅 Add all ${list.length} classes to calendar</a></p>`;
 }
 
 const fallbackLink = (href: string) =>
@@ -303,6 +330,95 @@ const T: Record<string, Template> = {
       p('We hope your family enjoys the activity when it comes!') +
       sign),
 
+  // One email for a whole term enrolment (00244), listing every class, with a
+  // single "add all to calendar" link (the bulk form of /api/public/calendar).
+  term_enrolled: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'the term';
+    const child = str(d, 'child_name');
+    const dates = Array.isArray(d.dates) ? (d.dates as unknown[]).map(String) : [];
+    return wrap(ctx, `${child ? `${child} is` : 'You are'} enrolled in ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`${child ? bold(child) + ' is' : 'Your child is'} enrolled in ${bold(term)}. Here are the details:`) +
+      details(d, false) +
+      (dates.length
+        ? p(`<strong>All ${dates.length} classes</strong><br/>${dates.map((x) => esc(x)).join('<br/>')}`)
+        : '') +
+      termCalendarButton(d, ctx) +
+      p(`You can see the term, and withdraw if you need to, under ${link(ctx, '/profile?tab=bookings', 'Bookings')}.`) +
+      p('If you have any questions regarding the activity, please reach out to the provider directly. If you do not know how to do that, please reply to this email and we will be happy to help.') +
+      sign);
+  },
+
+  term_reenrol_open: (d, ctx) => {
+    const url = str(d, 'url') ?? '/explore';
+    return wrap(ctx, `Re-enrol for ${str(d, 'term_name') ?? 'the next term'} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`The next term of ${bold(str(d, 'activity_name') ?? 'your class')} is open, and places are held for families already in the class until ${bold(str(d, 'priority_until') ?? 'the end of the week')}.`) +
+      cta(/^https?:\/\//i.test(url) ? url : `${ctx.appUrl}${url}`, 'Re-enrol now') +
+      p('After that, enrolment opens to everyone.') +
+      sign);
+  },
+
+  // Joined a full term group's waitlist (join_term_waitlist, 00260). The
+  // mid-term line states the vendor's own rule: a waitlisted family pays what
+  // any family joining that day pays, so this never promises a lower price.
+  term_waitlist_joined: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'the term';
+    const child = str(d, 'child_name');
+    const first = str(d, 'first_session');
+    const reduceBy = Number(d.reduce_by_cents ?? 0);
+    return wrap(ctx, `You're on the waitlist for ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`${child ? bold(child) + ' is' : 'You are'} on the waitlist for ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}${first ? `, the group starting ${esc(first)}` : ''}.`) +
+      p('We will email you when a place comes free. Everyone waiting is told at the same time, and the first family to enrol gets the place. Joining the waitlist is free.') +
+      p(reduceBy > 0
+        ? `If a place opens after the term has started, the price is ${bold(`$${(reduceBy / 100).toFixed(reduceBy % 100 ? 2 : 0)}`)} less for each session already run.`
+        : 'The term costs the same whenever you join.') +
+      p(`You can leave the waitlist at any time under ${link(ctx, '/profile?tab=bookings', 'Bookings')}.`) +
+      sign);
+  },
+
+  // A whole place has come free in a term group (offer_term_place, 00260).
+  term_waitlist_place_open: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'the term';
+    const url = str(d, 'url') ?? '/profile?tab=bookings';
+    const left = str(d, 'sessions_left');
+    const cents = Number(d.price_cents ?? NaN);
+    const price = Number.isFinite(cents) ? `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}` : null;
+    const first = str(d, 'first_session');
+    return wrap(ctx, `A place is free in ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`A place has come free in ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}, which you are on the waitlist for.`) +
+      (left || price
+        ? p([left ? `${esc(left)} sessions${first ? ` from ${esc(first)}` : ''}` : null, price ? `${bold(price)} today` : null].filter(Boolean).join(', ') + '.')
+        : '') +
+      cta(`${ctx.appUrl}${url}`, 'Enrol now') +
+      p('Everyone on the waitlist has been told, and the first family to enrol gets the place. Being on the waitlist is free — you haven’t been charged anything.') +
+      sign);
+  },
+
+  // The provider offered this family a place, which may go over capacity
+  // (vendor_offer_term_place, 00261). Personal: nobody else was told.
+  term_waitlist_offer: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'the term';
+    const who = str(d, 'provider_name') ?? 'The provider';
+    const child = str(d, 'child_name');
+    const url = str(d, 'url') ?? '/profile?tab=bookings';
+    const left = str(d, 'sessions_left');
+    const cents = Number(d.price_cents ?? NaN);
+    const price = Number.isFinite(cents) ? `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}` : null;
+    const first = str(d, 'first_session');
+    return wrap(ctx, `You've been offered a place in ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`${bold(who)} has offered ${child ? bold(child) : 'your child'} a place in ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}.`) +
+      (left || price
+        ? p([left ? `${esc(left)} sessions${first ? ` from ${esc(first)}` : ''}` : null, price ? bold(price) : null].filter(Boolean).join(', ') + '.')
+        : '') +
+      cta(`${ctx.appUrl}${url}`, 'Enrol now') +
+      p('The place is yours once you enrol and pay.') +
+      sign);
+  },
+
   // ---- Monthly billing (00268). Each is fired by monthly_billing_daily() or a monthly_* function. ----
   // Invoice issued on the 1st for last month's sessions.
   monthly_invoice_issued: (d, ctx) => {
@@ -360,6 +476,126 @@ const T: Record<string, Template> = {
       p(`Thank you for being part of ${bold(str(d, 'activity_name') ?? 'the class')}. Your enrolment has now ended.`) +
       p('Any sessions you attended this month are on your final invoice, issued on the 1st.') +
       sign),
+
+  // The provider took this family off a term waitlist (00261).
+  term_waitlist_removed: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'the term';
+    const reason = str(d, 'reason');
+    return wrap(ctx, `You're no longer on the waitlist for ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`${bold(str(d, 'provider_name') ?? 'The provider')} has taken ${str(d, 'child_name') ? bold(str(d, 'child_name')!) : 'your child'} off the waitlist for ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}.`) +
+      (reason ? p(`They said: ${esc(reason)}`) : '') +
+      p('You haven’t been charged anything.') +
+      p(`If you are looking for something similar, you can ${link(ctx, '/explore', 'explore other activities here')}.`) +
+      sign);
+  },
+
+  // The term stopped taking new families before a place opened (00262).
+  term_waitlist_closed: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'the term';
+    const singles = d.singles === true;
+    const url = str(d, 'url') ?? '/explore';
+    return wrap(ctx, `${term} has closed to new families 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`No place opened in ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''} before it closed to new families, so you are no longer on its waitlist. You haven’t been charged anything.`) +
+      (singles
+        ? cta(`${ctx.appUrl}${url}`, 'Book a single session')
+        : p(`You can ${link(ctx, url, 'see the activity')} for other times, or ${link(ctx, '/explore', 'explore other activities')}.`)) +
+      p('If the provider runs another term, we will let you know when it opens.') +
+      sign);
+  },
+
+  // A trial or single session's booking window closed with the family still
+  // waiting for it (00262).
+  term_session_waitlist_closed: (d, ctx) =>
+    wrap(ctx, 'The waitlist for your session has closed 👶🧠',
+      p(greet(ctx.recipientName)) +
+      p('No place came free on this session before booking closed, so you are no longer on its waitlist:') +
+      details(d, false) +
+      p('You haven’t been charged anything.') +
+      p(`You can ${link(ctx, '/explore', 'explore other activities here')}.`) +
+      sign),
+
+  // The next term opened to everyone; this family was waiting on the one
+  // before (00262, decision 6).
+  term_next_open: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'The next term';
+    const url = str(d, 'url') ?? '/explore';
+    return wrap(ctx, `${term} is open 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`You were on the waitlist for the last term of ${bold(str(d, 'activity_name') ?? 'this class')}. Enrolment for ${bold(term)} is now open to everyone.`) +
+      cta(`${ctx.appUrl}${url}`, 'Enrol now') +
+      sign);
+  },
+
+  // The provider moved an enrolled family to another slot of the same group
+  // (vendor_swap_term_slot, 00264). Remaining sessions moved with them.
+  term_slot_changed: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'your term';
+    const moved = Number(d.sessions_moved ?? NaN);
+    return wrap(ctx, `Your slot in ${term} has changed 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`${bold(str(d, 'provider_name') ?? 'The provider')} has moved ${str(d, 'child_name') ? bold(str(d, 'child_name')!) : 'your child'} to a different slot in ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}.`) +
+      p(`${Number.isFinite(moved) && moved > 0 ? `Their remaining ${moved} session${moved === 1 ? ' has' : 's have'}` : 'Their remaining sessions have'} moved with them. There is nothing more to pay.`) +
+      p(`You can see the new days and times under ${link(ctx, str(d, 'url') ?? '/profile?tab=bookings', 'Bookings')}. If that does not work for your family, please reply to this email or message the provider.`) +
+      sign);
+  },
+
+  // A trial waitlist place closed because the child's trial with this provider
+  // is now used (00269). Never charged; points to the next best step.
+  term_trial_waitlist_closed: (d, ctx) => {
+    const url = str(d, 'url') ?? '/explore';
+    const singles = d.singles_offered === true;
+    return wrap(ctx, 'Your trial waitlist place has closed 👶🧠',
+      p(greet(ctx.recipientName)) +
+      p(`Your child has now used their trial with this provider, so the trial waitlist place${str(d, 'activity_name') ? ` for ${bold(str(d, 'activity_name')!)}` : ''} has closed. You haven’t been charged anything.`) +
+      (singles
+        ? p('You can still book that session as a single session instead:') + cta(`${ctx.appUrl}${url}`, 'Book a single session')
+        : p(`${esc(str(d, 'term_name') ?? 'This term')} doesn’t offer single sessions, but you can enrol in the whole term:`) + cta(`${ctx.appUrl}${url}`, 'See the term')) +
+      sign);
+  },
+
+  // A family withdrew from a term under the vendor's policy (00274). What
+  // happens to the money depends on the outcome the database recorded.
+  term_withdrawn: (d, ctx) => {
+    const term = str(d, 'activity_title') ?? str(d, 'term_name') ?? 'the term';
+    const money = (k: string) => {
+      const c = Number(d[k] ?? NaN);
+      return Number.isFinite(c) && c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : null;
+    };
+    const status = str(d, 'status');
+    const credit = money('credit_cents');
+    const days = Number(d.credit_days ?? NaN);
+    const outcome =
+      status === 'refund_due'
+        ? p('Your refund is the amount you paid less the payment processing fee. It is processed by hand, and we will email you again once it has gone back to your original payment method.')
+        : status === 'credit_issued'
+          ? str(d, 'make_up_token_id')
+            // 00286: a credit withdrawal is make-up credit, for any of the provider's activities.
+            ? p(`${credit ? `${bold(credit)} credit has` : 'Credit has'} been added to your make-up balance with the provider. You can spend it on any of their activities${Number.isFinite(days) && days > 0 ? `, valid for ${days} days` : ''}.`)
+            : p(`${credit ? `You now have a ${bold(credit)} credit` : 'You now have a credit'} with the provider, which you can use on another term of theirs${Number.isFinite(days) && days > 0 ? `, valid for ${days} days` : ''}.`)
+          : status === 'no_refund'
+            ? p('This term is non-refundable, so there is nothing to refund.')
+            : p('Nothing had been paid, so there is nothing to refund.');
+    return wrap(ctx, `You have withdrawn from ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`You have withdrawn from ${bold(term)}. Your remaining sessions have been cancelled.`) +
+      outcome +
+      p(`You can see this under ${link(ctx, '/profile?tab=bookings', 'Bookings')}. If you have any questions, reply to this email and we will be happy to help.`) +
+      sign);
+  },
+
+  // The provider marked a withdrawal refund as paid (vendor_mark_term_refund, 00274).
+  term_refund_processed: (d, ctx) => {
+    const term = str(d, 'activity_title') ?? 'the term';
+    const c = Number(d.refund_cents ?? NaN);
+    const amount = Number.isFinite(c) && c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : null;
+    return wrap(ctx, 'Your refund has been processed 👶🧠',
+      p(greet(ctx.recipientName)) +
+      p(`Your refund${amount ? ` of ${bold(amount)}` : ''} for ${bold(term)} has gone back to your original payment method.`) +
+      p('It can take a few working days to show on your statement, depending on your bank.') +
+      sign);
+  },
 
   booking_reminder: (d, ctx) =>
     wrap(ctx, 'You have an upcoming booking 👶🧠',
@@ -437,6 +673,25 @@ const T: Record<string, Template> = {
     // was made good (refund withheld / make-up token / package credit).
     const bookingId = str(d, 'booking_id');
     const href = bookingId ? `/profile?tab=past&highlight=${encodeURIComponent(bookingId)}` : '/profile?tab=past';
+    // A vendor withdrawing a family from a term sends one of these for the whole term (00281).
+    const term = str(d, 'term_name');
+    if (term) {
+      const sessions = Number(d.sessions ?? 0);
+      const credit = Number(d.credit_cents ?? 0);
+      const reason = str(d, 'reason');
+      return wrap(ctx, 'Your place in the term has been cancelled 👶🧠',
+        p(greet(ctx.recipientName)) +
+        p(`${bold(str(d, 'provider_name') ?? 'The provider')} has cancelled ${str(d, 'child_name') ? `${bold(str(d, 'child_name') as string)}'s place` : 'your place'} in ${bold(term)} (${bold(str(d, 'activity_name') ?? 'your class')}). ${sessions === 1 ? '1 session has' : `${sessions} sessions have`} been cancelled.`) +
+        (reason ? p(`Reason given: ${bold(reason)}`) : '') +
+        (credit > 0
+          ? p(`${bold(`$${(credit / 100).toFixed(2)}`)} of make-up token has been added with this provider.`)
+          : str(d, 'refund_mode') === 'none'
+            ? p('No refund or make-up token was issued. If you have a question about this, please contact the provider.')
+            : '') +
+        p(`You can see the details in ${link(ctx, href, 'your past activities')}.`) +
+        p('As always, if you have any questions or feedback, please do not hesitate to reply to this email.') +
+        sign);
+    }
     return wrap(ctx, 'Unfortunately your session has been cancelled 👶🧠',
       p(greet(ctx.recipientName)) +
       p(`Unfortunately ${bold(str(d, 'activity_name') ?? 'your session')} has been cancelled${str(d, 'child_name') ? ` for ${bold(str(d, 'child_name') as string)}` : ''}. Any refund or make up token issuance follows the policy of ${bold(str(d, 'provider_name') ?? 'the provider')}.`) +
@@ -506,9 +761,11 @@ const T: Record<string, Template> = {
       (d.reason === 'waitlist_race'
         ? p(`Someone else claimed the spot on ${bold(str(d, 'activity_name') ?? 'the session')} a moment before your payment went through. Your payment has been turned into a make-up token for ${bold(str(d, 'provider_name') ?? 'the provider')}, so you haven’t lost anything. It doesn’t expire, and you’re still on the waitlist.`)
         : d.manual
-        ? p(`${bold(str(d, 'provider_name') ?? 'Your provider')} has issued you a make-up token${str(d, 'activity_name') ? ` for ${bold(str(d, 'activity_name') as string)}` : ''}. ${str(d, 'expires_on') ? `Use it before ${bold(str(d, 'expires_on') as string)}.` : 'It doesn’t expire.'}`)
-        : p(`Your cancelled booking for ${bold(str(d, 'activity_name') ?? 'a session')} has been replaced with a make-up token for ${bold(str(d, 'provider_name') ?? 'the provider')}. It doesn’t expire.`)) +
-      p(`${link(ctx, str(d, 'url') ?? '/profile?tab=makeup', 'Book another session with it')} whenever suits you.`) +
+        ? p(`${bold(str(d, 'provider_name') ?? 'Your provider')} has issued you ${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of ' : 'a '}make-up token${str(d, 'activity_name') ? ` for ${bold(str(d, 'activity_name') as string)}` : ''}. ${str(d, 'expires_on') ? `Use it before ${bold(str(d, 'expires_on') as string)}.` : 'It doesn’t expire.'}`)
+        : p(`Your cancelled booking for ${bold(str(d, 'activity_name') ?? 'a session')} is now ${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of ' : ''}make-up token with ${bold(str(d, 'provider_name') ?? 'the provider')}. It doesn’t expire.`)) +
+      // A make-up token is a balance with that provider (00276): it pays for anything they offer, with the card covering any difference.
+      p('You can use it on any session, pack or extra people with them. If it doesn’t cover everything, you only pay the difference.') +
+      p(`${link(ctx, str(d, 'url') ?? '/profile?tab=makeup', 'Book with your make-up token')} whenever suits you.`) +
       p('As always, if you have any questions or feedback, please do not hesitate to reply to this email.') +
       sign),
 
@@ -518,7 +775,7 @@ const T: Record<string, Template> = {
   make_up_token_returned: (d, ctx) =>
     wrap(ctx, 'Your make-up token is available again 👶🧠',
       p(greet(ctx.recipientName)) +
-      p(`Your make-up token for ${bold(str(d, 'provider_name') ?? 'the provider')} is back — the session it was booked on has been cancelled, so it’s free to use again.`) +
+      p(`${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of your ' : 'Your '}make-up token for ${bold(str(d, 'provider_name') ?? 'the provider')} is back — the booking it paid for has been cancelled, so it’s in your balance again.`) +
       p(`${link(ctx, str(d, 'url') ?? '/profile?tab=makeup', 'Book another session with it')} whenever suits you.`) +
       p('As always, if you have any questions or feedback, please do not hesitate to reply to this email.') +
       sign),
@@ -827,6 +1084,22 @@ const T: Record<string, Template> = {
         : '') +
       p(`If you can take more, would you like to ${link(ctx, capacityUrl, 'increase the capacity for this session')}? Everyone on the waitlist is told straight away that a place is available, and whoever books first gets it.`) +
       p('If you are having any issues extending your capacity, please don’t hesitate to reach out for support.') +
+      sign);
+  },
+
+  // A family joined a full term group's waitlist (00261), one email per
+  // family per group.
+  provider_term_waitlist_joined: (d, ctx) => {
+    const waiting = Number(str(d, 'waiting_count') ?? 0);
+    const who = str(d, 'child_name') ?? 'A family';
+    const term = str(d, 'term_name') ?? 'your term';
+    return wrap(ctx, 'Someone joined your term waitlist 👶🧠',
+      p(greet(ctx.recipientName)) +
+      p(`${bold(who)} is waiting for a place in ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}.`) +
+      (waiting > 0
+        ? p(`There ${waiting === 1 ? 'is' : 'are'} now ${bold(String(waiting))} ${waiting === 1 ? 'child' : 'children'} waiting for this group.`)
+        : '') +
+      p(`If you can take more, raise the group's places on ${link(ctx, str(d, 'url') ?? '/vendor', 'your term')}: everyone waiting is told straight away, and the first family to enrol gets the place. You can also offer one family a place from the term's waitlist, even when the group is full.`) +
       sign);
   },
 

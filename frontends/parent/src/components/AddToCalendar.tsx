@@ -19,7 +19,7 @@ import {
  *   - Download file — the old .ics, kept for desktop calendar apps.
  * The bulk "export my schedule" lives in the Bookings page's export dialog.
  */
-export default function AddToCalendar({ event }: { event: IcsEvent }) {
+export default function AddToCalendar({ event, label = "Add to calendar" }: { event: IcsEvent; label?: string }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
 
@@ -74,7 +74,7 @@ export default function AddToCalendar({ event }: { event: IcsEvent }) {
         className="w-full"
         onClick={() => setOpen((v) => !v)}
       >
-        <Icon name="calendar" className="h-4 w-4" /> Add to calendar
+        <Icon name="calendar" className="h-4 w-4" /> {label}
       </Button>
       {open && (
         <div

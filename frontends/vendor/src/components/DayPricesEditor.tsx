@@ -46,9 +46,21 @@ function daySummary(d: DayPrices): string {
     .join(' · ');
 }
 
-export function DayPricesEditor({ value, onChange, basePrice }: { value: DayPrices; onChange: (v: DayPrices) => void; basePrice: string }) {
+/** "Sat & Sun $50 · Mon $30", or '' when no day has its own price. */
+export function dayPricesSummary(d: DayPrices): string {
+  return daySummary(d);
+}
+
+/** `open`/`onOpenChange` let the page put the "certain days" link in its own sentence (sheet 3 Dec,
+ *  row 56); closed, the editor then renders nothing. Without them it keeps its own link. */
+export function DayPricesEditor({ value, onChange, basePrice, open: openProp, onOpenChange }: {
+  value: DayPrices; onChange: (v: DayPrices) => void; basePrice: string; open?: boolean; onOpenChange?: (open: boolean) => void;
+}) {
   const summary = daySummary(value);
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
+  const controlled = openProp !== undefined;
+  const open = controlled ? openProp : openState;
+  const setOpen = (v: boolean) => { if (controlled) onOpenChange?.(v); else setOpenState(v); };
   const [eachDay, setEachDay] = useState(false);
   const group = (keys: string[]) => {
     const vals = keys.map((k) => value[k] ?? '');
@@ -59,6 +71,7 @@ export function DayPricesEditor({ value, onChange, basePrice }: { value: DayPric
   const placeholder = basePrice ? money(basePrice) : '—';
 
   if (!open) {
+    if (controlled) return null;
     return (
       <p className="mt-1.5 text-xs text-gray-500">
         {summary ? <span className="font-medium text-gray-700">{summary}. </span> : null}
@@ -92,7 +105,7 @@ export function DayPricesEditor({ value, onChange, basePrice }: { value: DayPric
         </div>
       )}
       <p className="mt-2 text-xs text-gray-500">
-        Applies to every session on that day, including ones already scheduled, and beats a price set on a single session. Leave blank to use {basePrice ? money(basePrice) : 'the usual price'}.{' '}
+        Applies to every future session on that day, overriding the default price or any price set under Manage Schedule. Leave blank to use the default price.{' '}
         <button type="button" onClick={() => setEachDay((v) => !v)} className="font-medium text-[#FA4D8D] hover:underline">
           {eachDay ? 'Weekdays and weekends' : 'Set each day'}
         </button>

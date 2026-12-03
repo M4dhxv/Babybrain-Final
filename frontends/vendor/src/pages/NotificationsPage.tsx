@@ -1,6 +1,6 @@
 import { formatDistanceToNow } from 'date-fns';
 import { Link } from 'react-router-dom';
-import { CalendarCheck, UserPlus, UserMinus, CalendarX, Star, Gift, Bell, ChevronRight, Ticket } from 'lucide-react';
+import { CalendarCheck, CalendarRange, UserPlus, UserMinus, CalendarX, Star, Gift, Bell, ChevronRight, Ticket, LogOut } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/auth/AuthProvider';
@@ -11,7 +11,8 @@ import { useEffect } from 'react';
 
 type Event = {
   /** 'waitlist_left' (00247): a waitlist place was cancelled — never a booking, so not 'cancellation'. */
-  kind: 'booking' | 'waitlist' | 'waitlist_left' | 'cancellation' | 'review' | 'token_issued' | 'credit_returned';
+  /** 'term_enrolled' / 'term_withdrawn' (00287): one entry per term enrolment, instead of one per session. */
+  kind: 'booking' | 'waitlist' | 'waitlist_left' | 'cancellation' | 'review' | 'token_issued' | 'credit_returned' | 'term_enrolled' | 'term_withdrawn';
   event_at: string;
   actor_name: string;
   activity_title: string | null;
@@ -31,6 +32,8 @@ const KIND_META: Record<Event['kind'], { icon: typeof Bell; color: string; bg: s
   review: { icon: Star, color: 'text-purple-600', bg: 'bg-purple-100' },
   token_issued: { icon: Gift, color: 'text-blue-600', bg: 'bg-blue-100' },
   credit_returned: { icon: Ticket, color: 'text-indigo-600', bg: 'bg-indigo-100' },
+  term_enrolled: { icon: CalendarRange, color: 'text-teal-600', bg: 'bg-teal-100' },
+  term_withdrawn: { icon: LogOut, color: 'text-red-600', bg: 'bg-red-100' },
 };
 // A kind added to the feed later than this build: shown plainly instead of breaking the page.
 const FALLBACK_META = { icon: Bell, color: 'text-gray-600', bg: 'bg-gray-100' };
@@ -55,6 +58,11 @@ function message(e: Event): string {
         : `A make-up token was issued to ${e.actor_name}.`;
     case 'credit_returned':
       return `${e.actor_name}'s package credit was returned after cancelling ${e.activity_title ?? 'a session'}.`;
+    case 'term_enrolled':
+      // detail = the term's name (00287).
+      return `${e.actor_name} enrolled in ${e.detail ?? 'a term'}${e.activity_title ? ` of ${e.activity_title}` : ''}.`;
+    case 'term_withdrawn':
+      return `${e.actor_name} withdrew from ${e.detail ?? 'a term'}${e.activity_title ? ` of ${e.activity_title}` : ''}.`;
     default:
       return `${e.actor_name}${e.activity_title ? ` · ${e.activity_title}` : ''}`;
   }
@@ -64,7 +72,7 @@ function message(e: Event): string {
  *  the family highlighted. BookingsPage reads ?session= and ?booking= and
  *  picks the right tab / Cancelled filter from the booking's own status. */
 function target(e: Event): string {
-  if ((e.kind === 'booking' || e.kind === 'waitlist' || e.kind === 'waitlist_left' || e.kind === 'cancellation') && e.session_id) {
+  if ((e.kind === 'booking' || e.kind === 'waitlist' || e.kind === 'waitlist_left' || e.kind === 'cancellation' || e.kind === 'term_enrolled') && e.session_id) {
     const q = new URLSearchParams({ session: e.session_id });
     if (e.booking_id) q.set('booking', e.booking_id);
     return `/bookings?${q.toString()}`;
@@ -74,6 +82,7 @@ function target(e: Event): string {
     return `/bookings?${new URLSearchParams({ session: e.session_id, booking: e.booking_id }).toString()}`;
   }
   if (e.kind === 'token_issued') return e.token_id ? `/make-up-tokens?token=${e.token_id}` : '/make-up-tokens';
+  if (e.kind === 'term_withdrawn') return '/activities';
   return '/bookings';
 }
 
@@ -82,7 +91,7 @@ export default function NotificationsPage() {
   const { data, loading, refreshing } = useProviderQuery<Event[]>(
     provider ? `notifications:${provider.id}` : null,
     async () => {
-      const { data: rows } = await supabase.rpc('provider_notification_feed', {
+      let { data: rows, error } = await supabase.rpc('provider_notification_feed', {
         p_provider: provider!.id,
         p_limit: 50,
         // 00247: cancelled waitlist places come back as 'waitlist_left' only when asked, so a
@@ -90,7 +99,15 @@ export default function NotificationsPage() {
         p_waitlist_left: true,
         // 00255: automatic make-up tokens and returned package credits, only when asked.
         p_compensation: true,
+        // 00287: a term enrolment is one 'term_enrolled' entry, not one 'booking' per session.
+        p_terms: true,
       });
+      // A database without 00287 refuses the extra argument: ask again without it.
+      if (error) {
+        ({ data: rows } = await supabase.rpc('provider_notification_feed', {
+          p_provider: provider!.id, p_limit: 50, p_waitlist_left: true, p_compensation: true,
+        }));
+      }
       // Newest first. The feed RPC unions five kinds; sort here as well so the
       // page is right even before the ordering fix (00240) is applied.
       return ((rows ?? []) as Event[]).sort((a, b) => new Date(b.event_at).getTime() - new Date(a.event_at).getTime());

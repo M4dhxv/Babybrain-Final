@@ -1,18 +1,54 @@
 import { NextResponse } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { getAuthedContext } from '@/lib/api-auth';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { sessionPrices } from '@/lib/session-price';
 
 type Admin = ReturnType<typeof createAdminClient>;
 
-/** Was this booking made by redeeming a make-up token? (redeemed_booking_id
- *  is cleared when such a booking is cancelled — 00081 — so this only ever
- *  matches a live one.) Every row needs this — an active booking can be
- *  paid_with "token" same as a cancelled one can. */
+/** Which of these bookings are on a term session (00256), and how they were
+ *  booked. Term bookings pay through the term and can't be moved online
+ *  (00263). The column is newer than the generated types. */
+async function termKindsFor(admin: Admin, ids: string[]) {
+  const kinds = new Map<string, string>();
+  /** Enrolment sessions (kind 'term') of a term that has started: a parent can't cancel these online (00278). */
+  const started = new Set<string>();
+  if (!ids.length) return { kinds, started };
+  const db = admin as unknown as SupabaseClient;
+  const { data } = await db
+    .from('bookings')
+    .select('id, term_booking_kind, session_id')
+    .in('id', ids)
+    .not('term_booking_kind', 'is', null);
+  const rows = (data ?? []) as { id: string; term_booking_kind: string; session_id: string }[];
+  for (const r of rows) kinds.set(r.id, r.term_booking_kind);
+  const enrolment = rows.filter((r) => r.term_booking_kind === 'term');
+  if (enrolment.length) {
+    // The function is newer than the generated types, and absent until 00278 is applied: then nothing
+    // is marked started and the database guard (also 00278) is absent too, so the two always agree.
+    const { data: ses, error } = await db.rpc('term_sessions_started', { p_session_ids: [...new Set(enrolment.map((r) => r.session_id))] });
+    if (!error) {
+      const live = new Set(((ses ?? []) as { session_id: string }[]).map((x) => x.session_id));
+      for (const r of enrolment) if (live.has(r.session_id)) started.add(r.id);
+    }
+  }
+  return { kinds, started };
+}
+
+/** Was this booking paid for entirely with make-up credit? Either it was made by redeeming a one-booking
+ *  token before make-up credit (00276), whose redeemed_booking_id is cleared when the booking is cancelled
+ *  (00081), or credit covered the whole seat (bookings.paid_by_credit). Every row needs this — an active
+ *  booking can be paid_with "token" same as a cancelled one can. */
 async function redeemedTokensFor(admin: Admin, ids: string[]) {
   if (!ids.length) return new Set<string>();
-  const { data } = await admin.from('make_up_tokens').select('redeemed_booking_id').in('redeemed_booking_id', ids);
-  return new Set((data ?? []).map((t) => t.redeemed_booking_id).filter((id): id is string => !!id));
+  const [{ data }, { data: byCredit }] = await Promise.all([
+    admin.from('make_up_tokens').select('redeemed_booking_id').in('redeemed_booking_id', ids),
+    admin.from('bookings').select('id').in('id', ids).eq('paid_by_credit', true),
+  ]);
+  return new Set([
+    ...(data ?? []).map((t) => t.redeemed_booking_id).filter((id): id is string => !!id),
+    ...(byCredit ?? []).map((b) => b.id),
+  ]);
 }
 
 /** For a cancelled booking, did an auto make-up token get minted to
@@ -27,6 +63,41 @@ async function autoCompensatedFor(admin: Admin, ids: string[]) {
     .in('origin_booking_id', ids)
     .eq('auto_issued', true);
   return new Set((data ?? []).map((t) => t.origin_booking_id).filter((id): id is string => !!id));
+}
+
+/** Extra people paid for on each booking (00273), keyed by the booking row they hang off. Loose
+ *  client: the table is newer than the generated database types. */
+async function addonsFor(admin: Admin, ids: string[]) {
+  const out = new Map<string, Array<{ id: string; name: string; quantity: number; unit_price_cents: number; person_names: string[]; person_ages: Array<number | null>; kind: 'companion' | 'additional' }>>();
+  if (!ids.length) return out;
+  const { data } = await (admin as unknown as { from: (t: string) => { select: (c: string) => { in: (c: string, v: string[]) => { eq: (c: string, v: string) => PromiseLike<{ data: unknown }> } } } })
+    .from('booking_addons')
+    .select('id, booking_id, name, quantity, unit_price_cents, person_names, person_ages, kind')
+    .in('booking_id', ids)
+    .eq('payment_status', 'paid');
+  for (const r of (data ?? []) as Array<{ id: string; booking_id: string; name: string; quantity: number; unit_price_cents: number; person_names: string[]; person_ages: Array<number | null>; kind: string | null }>) {
+    const list = out.get(r.booking_id) ?? [];
+    list.push({ id: r.id, name: r.name, quantity: r.quantity, unit_price_cents: r.unit_price_cents, person_names: r.person_names, person_ages: r.person_ages ?? [], kind: r.kind === 'companion' ? 'companion' : 'additional' });
+    out.set(r.booking_id, list);
+  }
+  return out;
+}
+
+/** Which of these activities include a free companion (00273), so "My bookings" can offer to edit
+ *  them. Read apart from BOOKING_COLUMNS so a database without the migration just yields none. */
+async function companionActivities(admin: Admin, activityIds: string[]) {
+  const out = new Map<string, { count: number; type: 'adult' | 'child' }>();
+  if (!activityIds.length) return out;
+  const { data, error } = await (admin as unknown as { from: (t: string) => { select: (c: string) => { in: (c: string, v: string[]) => { eq: (c: string, v: boolean) => PromiseLike<{ data: unknown; error: unknown }> } } } })
+    .from('activities')
+    .select('id, companion_count, companion_type')
+    .in('id', activityIds)
+    .eq('companion_enabled', true);
+  if (error) return out;
+  for (const r of (data ?? []) as Array<{ id: string; companion_count: number | null; companion_type: string | null }>) {
+    out.set(r.id, { count: r.companion_count ?? 1, type: r.companion_type === 'child' ? 'child' : 'adult' });
+  }
+  return out;
 }
 
 /** The ticket each seat of a Wix Events order holds (number + permanent QR
@@ -113,14 +184,21 @@ async function eventAccessFor(
  *  - `openFree`: a free class. "Book now" opens the booking page for that
  *    session, the same link as the "spot available" email.
  *
+ *  A term session (00256) is priced by its term: a trial or single place is
+ *  claimable at the term's trial / single price (paid through
+ *  /api/terms/checkout), and only once one of the slot's single places is
+ *  free (00259). A package or make-up place is booked with a credit, so it
+ *  gets the booking-page link instead. `termKinds` tells the card which.
+ *
  *  Fully derived, so both vanish the instant the seat fills. */
 async function claimableSeats(admin: Admin, rows: Array<{ status: string; session_id: string | null }>) {
   const claimable = new Set<string>();
   const openFree = new Set<string>();
+  const termKinds = new Map<string, string>();
   const wlSessionIds = [
     ...new Set(rows.filter((r) => r.status === 'waitlisted').map((r) => r.session_id).filter(Boolean)),
   ] as string[];
-  if (!wlSessionIds.length) return { claimable, openFree };
+  if (!wlSessionIds.length) return { claimable, openFree, termKinds };
 
   const [{ data: sess }, { data: sessBookings }] = await Promise.all([
     admin
@@ -146,12 +224,68 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
   }
   const isSettled = (b: { id: string; payment_status: string | null; package_purchase_id: string | null }) =>
     b.payment_status === 'paid' || b.package_purchase_id != null || redeemedWl.has(b.id);
+
+  // Term sessions among them, with their term's prices and single places. The
+  // term columns are newer than the generated Database types, so these reads
+  // go through an untyped client.
+  const db = admin as unknown as SupabaseClient;
+  type TermSession = {
+    id: string;
+    term_slot_id: string | null;
+    term_slots: { single_cap: number | null; terms: { single_price_cents: number; trial_price_cents: number } | null } | null;
+  };
+  const { data: termSess } = await db
+    .from('activity_sessions')
+    .select('id, term_slot_id, term_slots(single_cap, terms(single_price_cents, trial_price_cents))')
+    .in('id', wlSessionIds)
+    .not('term_slot_id', 'is', null);
+  const termBySession = new Map(((termSess ?? []) as unknown as TermSession[]).map((t) => [t.id, t]));
+  const kindById = new Map<string, string | null>();
+  if (termBySession.size) {
+    const { data: kinds } = await db
+      .from('bookings')
+      .select('id, term_booking_kind')
+      .in('session_id', [...termBySession.keys()]);
+    for (const k of (kinds ?? []) as { id: string; term_booking_kind: string | null }[]) {
+      kindById.set(k.id, k.term_booking_kind);
+    }
+  }
+
   // session_price() (00258), not session ?? activity: a weekday price applies here too.
   const prices = await sessionPrices(admin, (sess ?? []).map((x) => x.id));
   for (const s of sess ?? []) {
-    const price = Number(prices.get(s.id) ?? 0);
     const onSession = (sessBookings ?? []).filter((b) => b.session_id === s.id);
     const wl = onSession.filter((b) => b.status === 'waitlisted');
+    const term = termBySession.get(s.id);
+    if (term) {
+      // A term session: a seat and, for a trial or single place, one of the
+      // slot's single places. Same whole-party rule as below.
+      const takenRows = onSession.filter((b) => b.status === 'confirmed' || b.status === 'pending');
+      const free = s.capacity == null ? Number.POSITIVE_INFINITY : s.capacity - takenRows.length;
+      const cap = term.term_slots?.single_cap ?? null;
+      const singlesTaken = takenRows.filter((b) => ['single', 'trial'].includes(kindById.get(b.id) ?? '')).length;
+      const singleFree = cap == null ? Number.POSITIVE_INFINITY : cap - singlesTaken;
+      for (const b of wl) {
+        const kind = kindById.get(b.id) ?? null;
+        if (kind) termKinds.set(b.id, kind);
+        if (isSettled(b)) continue;
+        if (kind !== 'single' && kind !== 'trial') {
+          if (free > 0) openFree.add(b.id);
+          continue;
+        }
+        if (b.waitlist_pay_invited) {
+          claimable.add(b.id);
+          continue;
+        }
+        const group = b.booking_group_id ? onSession.filter((x) => x.booking_group_id === b.booking_group_id) : [];
+        const live = group.filter((x) => x.status !== 'cancelled');
+        const wholePartyWaiting = live.length > 1 && live.every((x) => x.status === 'waitlisted');
+        const needed = wholePartyWaiting ? live.filter((x) => x.payment_status !== 'paid').length : 1;
+        if (free >= needed && singleFree >= needed) claimable.add(b.id);
+      }
+      continue;
+    }
+    const price = Number(prices.get(s.id) ?? 0);
     const localTaken = onSession.filter((b) => b.status === 'confirmed' || b.status === 'pending').length;
     // A Wix class can also be booked on Wix's own site, which only Wix's seat
     // count knows about: take the fuller of the two, as the vendor portal does
@@ -189,7 +323,7 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
       if (free >= needed) claimable.add(b.id);
     }
   }
-  return { claimable, openFree };
+  return { claimable, openFree, termKinds };
 }
 
 const BOOKING_COLUMNS =
@@ -300,12 +434,17 @@ export async function GET(request: Request) {
   // matches a waitlisted one (active-only, isActive above always keeps
   // waitlisted rows out of history) — running either for the scope that
   // can't use it would just be a wasted round trip.
-  const [redeemedByToken, autoCompensated, { claimable, openFree }, eventTickets, eventAccess] = await Promise.all([
+  const [redeemedByToken, autoCompensated, { claimable, openFree, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity] = await Promise.all([
     redeemedTokensFor(admin, allIds),
     scope === 'history' ? autoCompensatedFor(admin, allIds) : Promise.resolve(new Set<string>()),
-    scope === 'active' ? claimableSeats(admin, rows) : Promise.resolve({ claimable: new Set<string>(), openFree: new Set<string>() }),
+    scope === 'active'
+      ? claimableSeats(admin, rows)
+      : Promise.resolve({ claimable: new Set<string>(), openFree: new Set<string>(), termKinds: new Map<string, string>() }),
     eventTicketsFor(admin, user.id, rows),
     eventAccessFor(admin, user.id, rows),
+    termKindsFor(admin, allIds),
+    addonsFor(admin, allIds),
+    companionActivities(admin, [...new Set(rows.map((r) => r.activity_sessions?.activity_id).filter((id): id is string => !!id))]),
   ]);
 
   const bookings = rows.map((r) => {
@@ -351,10 +490,19 @@ export async function GET(request: Request) {
       event_ticket: eventTickets.get(r.id) ?? null,
       // Wix Events: which order / RSVP this seat is, and whether the event is online.
       event_access: eventAccess.get(r.id) ?? null,
+      // Extra people paid for on this booking (00273); sits on the lead seat of a party.
+      addons: addonsByBooking.get(r.id) ?? [],
+      // The free companion this class includes with each ticket, or null (00273).
+      companion: (sess?.activity_id && companionByActivity.get(sess.activity_id)) || null,
       // A waitlisted booking with a seat waiting for it — show "Book now".
       can_claim: claimable.has(r.id),
       // The same on a free class, where "Book now" opens the booking page.
       spot_open: openFree.has(r.id),
+      // A waitlist place on a term session (00259): how it was booked, so the
+      // card pays through the term and opens the booking page in that mode.
+      term_kind: bookingTerm.kinds.get(r.id) ?? termKinds.get(r.id) ?? null,
+      // An enrolment session of a term that has begun: the family asks the provider to cancel it (00278).
+      term_started: bookingTerm.started.has(r.id),
       // How a cancelled booking was made good (00080/00081) — the permanent
       // line on the card. 'none' when the provider withheld a refund, so the
       // card doesn't imply a credit came back off a lingering

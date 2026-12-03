@@ -1,5 +1,5 @@
 import { mapsUrl } from "../lib/share";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Icon,
@@ -13,9 +13,13 @@ import { ShareButton } from "../components/ShareButton";
 import { useActivityDetail, useFavorite, usePlan, isPackOnSale, packExpiryText, isPackBestValue } from "../lib/data";
 import { monthlyBillingLive } from "../lib/monthly";
 import { supabase } from "../lib/supabase";
+import { termHeadlineParts, useTermHeadline, usePackagesOpen } from "../lib/termHeadlines";
 import { cacheFetch } from "../lib/queryCache";
 import { goTo, loginUrl, getParam, scrollToWhenReady, rememberExploreUrl, exploreReturnHref, requestExploreRestore } from "../lib/nav";
-import { sgDateTime, sgDayRange, courseStrands, isMultiDay, bookingOpen } from "../lib/schedule";
+import { sgDateTime, sgDay, sgDayRange, courseStrands, isMultiDay, bookingOpen } from "../lib/schedule";
+import { EnrolmentOptions, UpcomingSchedule, type OfferingOneOff, type OfferingPack, type OfferingTerm } from "../components/TermBookingPreview";
+import { termsPreviewEnabled } from "../lib/termsPreview";
+import { useActivityTerms, flexibleOffering, earlyNow, earlyDateLabel } from "../lib/terms";
 import { SessionSchedule } from "../components/SessionSchedule";
 import { resolveActivityImages, providerLogoUrl, FALLBACK_LOGO_URL } from "../lib/activityMedia";
 import { formatAgeRange, formatDuration } from "../lib/database.types";
@@ -504,7 +508,17 @@ function ContactLink({
 const REVIEWS_PAGE = 3;
 
 export default function ActivityDetailPage() {
-  const { activity, sessions, reviews, courseSpan, eventSoldOut, loading, sessionsLoading, reviewsLoading, error: loadError, reload: reloadDetail } = useActivityDetail(getParam("slug"));
+  const { activity, sessions: allSessions, reviews, courseSpan, eventSoldOut, loading, sessionsLoading, reviewsLoading, error: loadError, reload: reloadDetail } = useActivityDetail(getParam("slug"));
+  // Published terms (00243). Their classes are booked through the term, so the
+  // ordinary session list leaves them out; the "Upcoming" block lists the terms.
+  const spotsBySession = useMemo(() => new Map(allSessions.map((s) => [s.id, s.capacity])), [allSessions]);
+  const termsFlag = termsPreviewEnabled() && !!activity && !activity.wix_service_type;
+  const { terms: liveTerms, termSessionIds } = useActivityTerms(activity?.id ?? null, termsFlag, spotsBySession);
+  const sessions = useMemo(() => allSessions.filter((s) => !termSessionIds.has(s.id)), [allSessions, termSessionIds]);
+  // With terms on, the price box leads with trial / single / lowest term.
+  const termHeadline = useTermHeadline(activity?.id);
+  // Packs are not offered where no running term accepts package credits.
+  const packagesOpen = usePackagesOpen(activity?.id);
   const fav = useFavorite(activity?.id);
   const { session } = useAuth();
   const { isPlus } = usePlan();
@@ -582,6 +596,17 @@ export default function ActivityDetailPage() {
     return () => { live = false; };
   }, [session, activity?.id]);
 
+  // "Chat with provider" links from the booking page (&chat=1) open the chat on arrival, once, when this
+  // parent can use it (the same rules as the Chat with provider button below). Otherwise they land
+  // here and the button shows why it is unavailable.
+  const chatAutoOpened = useRef(false);
+  useEffect(() => {
+    if (chatAutoOpened.current || getParam("chat") !== "1" || !activity || !session || !isPlus) return;
+    if (activity.external_booking_url || !activity.provider_can_message || !activity.provider_id) return;
+    chatAutoOpened.current = true;
+    setEnquiring(true);
+  }, [activity, session, isPlus]);
+
   if (loading) {
     return (
       <PageShell active="/explore">
@@ -647,6 +672,59 @@ export default function ActivityDetailPage() {
      activity's defaults. Same session-first, activity-fallback resolution the
      booking page and booking trigger use. */
   const nextPrice = next?.price != null ? Number(next.price) : activity.price != null ? Number(activity.price) : null;
+  // Term enrolment (00243, behind the terms flag): for a class with published
+  // terms, lead with what a family can sign up for (each term, the trial or
+  // single session) rather than a bare list of sessions. Packages keep their
+  // own card beside it.
+  const showOfferings = termsFlag && liveTerms.length > 0;
+  const money = (n: number) => `$${n % 1 === 0 ? n.toFixed(0) : n.toFixed(2)}`;
+  const offeringTerms: OfferingTerm[] = liveTerms.map((t) => {
+    if (t.slotMode === "flexible") {
+      const all = t.slots.flatMap((s) => s.dates).sort();
+      return { key: t.id, name: t.name, range: `${sgDay(all[0])} to ${sgDay(all[all.length - 1])}`, ...flexibleOffering(t, money) };
+    }
+    // Prices and counts come from the groups that can be enrolled in for the whole term (00275).
+    const enrolSlots = t.slots.filter((s) => s.offers.term);
+    const priced = enrolSlots.length > 0 ? enrolSlots : t.slots;
+    const counts = priced.map((s) => s.dates.length);
+    const lo = Math.min(...counts);
+    const hi = Math.max(...counts);
+    const all = t.slots.flatMap((s) => s.dates).sort();
+    const early = earlyNow(t);
+    const prices = priced.map((s) => Math.max(0, s.price - (early?.off ?? 0)));
+    return {
+      key: t.id,
+      name: t.name,
+      sessions: lo === hi ? `${lo} sessions` : `${lo} to ${hi} sessions`,
+      range: `${sgDay(all[0])} to ${sgDay(all[all.length - 1])}`,
+      slots: t.slots.map((s) => ({
+        label: s.label,
+        venue: s.venue,
+        tags: [
+          ...(s.offers.term ? ["Term"] : []),
+          ...(s.offers.single ? ["Single"] : []),
+          ...(s.offers.trial ? ["Trial"] : []),
+          // Only where a pack is actually on sale for this class (the term's switch alone is not enough).
+          ...(s.offers.package && packagesOpen && packs.length > 0 ? ["Packs"] : []),
+        ],
+      })),
+      price: Math.min(...prices) === Math.max(...prices) ? money(prices[0]) : `From ${money(Math.min(...prices))}`,
+      priceNote: early ? `early price until ${earlyDateLabel(early.until)}` : undefined,
+    };
+  });
+  // "Enrollment options" lists a term only where some group can be enrolled in for the whole term.
+  const termOptions = offeringTerms.filter((_, i) => liveTerms[i].termOffered);
+  const trialTerm = liveTerms.find((t) => t.allowTrial);
+  const singleTerm = liveTerms.find((t) => t.allowSingles);
+  const offeringOneOffs: OfferingOneOff[] = [
+    ...(trialTerm ? [{ kind: "trial" as const, price: money(trialTerm.trialPrice), note: `Try a session before you enrol. ${trialTerm.trialLimit} per child.` }] : []),
+    ...(singleTerm ? [{ kind: "single" as const, price: money(singleTerm.singlePrice), note: "Pick one session and pay as you go." }] : []),
+  ];
+  // Packs sit with the other ways to join (not in a card of their own) when the activity has terms.
+  const offeringPacks: OfferingPack[] =
+    packagesOpen && activity.wix_service_type !== "COURSE"
+      ? packs.map((p) => ({ id: p.id, name: p.name, sessions: p.credits, price: money(p.price_cents / 100) }))
+      : [];
   // A private session at the customer's own home has no fixed address to
   // show here, so it says so in the vendor's own words instead.
   const nextVenueAddress =
@@ -776,8 +854,8 @@ export default function ActivityDetailPage() {
               then Reviews. With no packs to show, sessions takes the full
               width rather than leaving a half-empty row. */}
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            <section className={`min-w-0 rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card${packs.length === 0 || activity.wix_service_type === "COURSE" ? " md:col-span-2" : ""}`}>
-              <h2 className="mb-3 text-xl font-black">{activity.wix_service_type === "COURSE" ? "Course schedule" : "Upcoming sessions"}</h2>
+            <section className={`min-w-0 rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card${!showOfferings && (packs.length === 0 || !packagesOpen || activity.wix_service_type === "COURSE") ? " md:col-span-2" : ""}`}>
+              <h2 className="mb-3 text-xl font-black">{activity.wix_service_type === "COURSE" ? "Course schedule" : showOfferings ? "Upcoming" : "Upcoming sessions"}</h2>
               {activity.wix_service_type === "COURSE" && sessions.length > 0 ? (
                 <>
                   <p className="mb-3 text-sm font-bold text-[#4a5685]">
@@ -792,6 +870,17 @@ export default function ActivityDetailPage() {
                     ))}
                   </div>
                 </>
+              ) : showOfferings && !sessionsLoading ? (
+                <div className="bb-reveal">
+                  <UpcomingSchedule terms={offeringTerms} />
+                  {/* An activity can also run one-off sessions beside its terms (00275): they are listed here too. */}
+                  {openSessions.length > 0 && (
+                    <div className="mt-4">
+                      <h3 className="mb-2 font-black">One-off sessions</h3>
+                      <SessionSchedule sessions={openSessions} durationMins={durationMins} selectedId={pickedSessionId} onSelect={setPickedSessionId} bookHref={bookHref} preferredSessionAt={preferredSessionAt} />
+                    </div>
+                  )}
+                </div>
               ) : sessionsLoading ? (
                 <div className="animate-pulse space-y-2">
                   <div className="h-14 rounded-[10px] bg-[#F4EFF0]" />
@@ -810,7 +899,31 @@ export default function ActivityDetailPage() {
               )}
             </section>
 
-            {packs.length > 0 && activity.wix_service_type !== "COURSE" && (
+            {/* An activity with terms: every way to join in one block, beside the schedule above. */}
+            {showOfferings && !sessionsLoading && (
+              <section className="min-w-0 rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card">
+                <h2 className="mb-3 text-xl font-black">Enrollment options</h2>
+                <div className="bb-reveal">
+                  <EnrolmentOptions
+                    terms={termOptions}
+                    oneOffs={offeringOneOffs}
+                    packs={offeringPacks}
+                    selectedPackId={pickedPackId}
+                    onSelectPack={setPickedPackId}
+                  />
+                </div>
+                {pickedPackId && (
+                  <p role="status" className="mt-3 flex items-center justify-between gap-3 rounded-[10px] bg-palette-pinkTint px-3 py-2 text-sm font-bold text-[#34406f]">
+                    <span>Click on <a href={bookHref} className="underline underline-offset-2 hover:text-baby-cta">Book</a> to proceed with this purchase.</span>
+                    <button type="button" onClick={() => setPickedPackId(null)} className="text-xs font-black text-[#68718f] underline underline-offset-2 hover:text-baby-cta">
+                      Clear
+                    </button>
+                  </p>
+                )}
+              </section>
+            )}
+
+            {!showOfferings && packs.length > 0 && packagesOpen && activity.wix_service_type !== "COURSE" && (
               <section className="rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card">
                 <h2 className="mb-3 text-xl font-black">Packages</h2>
                 <div className="grid gap-3">
@@ -928,7 +1041,14 @@ export default function ActivityDetailPage() {
           </section>
         </div>
         <aside className="order-3 h-fit rounded-[18px] border border-[#EBE3E5] bg-white p-5 lg:py-4 shadow-card lg:sticky lg:top-[90px] lg:max-h-[calc(100dvh-106px)] lg:overflow-y-auto bb-slim-scroll lg:order-none lg:col-start-2 lg:row-span-3 lg:row-start-1">
-            {nextPrice != null ? (
+            {termHeadline ? (
+              <p className="bb-reveal">
+                {(() => {
+                  const p = termHeadlineParts(termHeadline);
+                  return (<><strong className="text-[30px] text-baby-lilac">{p.prefix}{p.amount}</strong> <span className="font-bold">{p.unit}</span></>);
+                })()}
+              </p>
+            ) : nextPrice != null ? (
               nextPrice <= 0 ? (
                 <p className="bb-reveal"><strong className="text-[30px] text-baby-lilac">Free</strong></p>
               ) : (

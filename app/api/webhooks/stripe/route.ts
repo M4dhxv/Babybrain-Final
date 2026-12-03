@@ -15,6 +15,9 @@ import { sendPaymentAlert } from '@/lib/payment-alert';
 import { welcomeIfSignedUpPaid } from '@/lib/signup-plan';
 import { finalizeWixBookingCheckout } from '@/lib/wix/finalize-checkout';
 import { finalizeWixEventTicketCheckout } from '@/lib/wix/finalize-event-checkout';
+import { addonRowIdsFromMetadata, releaseAddonRows, settleAddonRows } from '@/lib/booking-addons';
+import { releaseHold, settleHold } from '@/lib/make-up-credit';
+import { chargedSeatIds } from '@/lib/term-checkout-seats';
 
 /**
  * Single source of truth for billing state. Signature-verified.
@@ -377,6 +380,24 @@ export async function POST(request: Request) {
           await releasable().is('checkout_started_at', null);
           await releasable().lte('checkout_started_at', openedBy);
         }
+      } else if (expired.metadata?.kind === 'booking' && expired.metadata?.booking_group_id) {
+        // A term enrolment (00243, /api/terms/checkout) has no `seat_ids`; it
+        // is released by its booking group, which holds exactly that
+        // enrolment's seats (nothing here is paid for, so an unlisted one is
+        // as abandoned as the rest). Same two rules as above: never a waitlist
+        // claim hold, never a seat the parent has since reopened checkout for.
+        const groupId = expired.metadata.booking_group_id;
+        const openedBy = new Date((expired.created + 60) * 1000).toISOString();
+        const releasable = () =>
+          admin
+            .from('bookings')
+            .update({ status: 'cancelled' })
+            .eq('booking_group_id', groupId)
+            .eq('status', 'pending')
+            .eq('payment_status', 'none')
+            .is('pending_since', null);
+        await releasable().is('checkout_started_at', null);
+        await releasable().lte('checkout_started_at', openedBy);
       } else if (expired.metadata?.kind === 'wix_booking' && expired.metadata?.booking_ids) {
         const bookingIds = JSON.parse(expired.metadata.booking_ids) as string[];
         if (bookingIds.length) {
@@ -388,6 +409,10 @@ export async function POST(request: Request) {
             .eq('payment_status', 'none');
         }
       }
+      // Add-on rows created for this checkout never got paid (00273): drop them. A paid row is never touched.
+      await releaseAddonRows(admin, addonRowIdsFromMetadata(expired.metadata));
+      // Make-up credit held for a pack (00276). Seats and add-on rows hand their own credit back above.
+      await releaseHold(admin, expired.metadata?.credit_hold_id);
       break;
     }
 
@@ -419,6 +444,10 @@ export async function POST(request: Request) {
           await admin.from('bookings').update(patch).eq('id', bookingId).eq('payment_status', 'none');
         }
       }
+      if (failed.metadata?.kind === 'booking' || failed.metadata?.kind === 'booking_addon') {
+        await releaseAddonRows(admin, addonRowIdsFromMetadata(failed.metadata));
+      }
+      await releaseHold(admin, failed.metadata?.credit_hold_id);
       break;
     }
 
@@ -473,10 +502,8 @@ export async function POST(request: Request) {
         // the same group id — so when the checkout listed the exact seats it
         // charged, confirm only those.
         const groupId = session.metadata.booking_group_id ?? null;
-        const seatIds = (session.metadata.seat_ids ?? '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
+        // A term checkout lists its seats too (lib/term-checkout-seats.ts).
+        const seatIds = chargedSeatIds(session.metadata);
         const paymentIntent = (session.payment_intent as string) ?? null;
 
         // confirm_paid_booking_seats (00180) re-checks capacity under a
@@ -485,11 +512,12 @@ export async function POST(request: Request) {
         // is always confirmed. Anyone this checkout charged but couldn't
         // seat because a concurrent claim won the race gets a make-up token
         // for the vendor (no cash refunds) and stays on the waitlist.
-        const { confirmedIds, tokenIds, failed } = await confirmPaidBookingSeats(admin, {
+        const { confirmedIds, tokenIds, unseatedCreditCents, failed } = await confirmPaidBookingSeats(admin, {
           seatIds,
           groupId,
           bookingId,
           paymentIntent,
+          termGroupId: session.metadata?.term_booking === 'term' ? groupId : null,
         });
         // The database did not answer, so the parent has paid and the seat is
         // still unpaid in our books — and the clean-up cancels an unpaid seat
@@ -506,15 +534,24 @@ export async function POST(request: Request) {
         // is kept and later redeemed as a class at the same vendor.
         // provider_id is stamped on the booking by handle_booking_insert.
         const earnedIds = [...confirmedIds, ...tokenIds];
+        // Add-ons ticked at booking time ride on the same checkout (00273), so their money is part
+        // of this payment intent's gross.
+        const addons = await settleAddonRows(admin, addonRowIdsFromMetadata(session.metadata), paymentIntent);
         if (earnedIds.length > 0) {
           const { data: booked } = await admin
             .from('bookings')
-            .select('amount, provider_id')
+            .select('amount, provider_id, credit_cents')
             .in('id', earnedIds);
           const rows = booked ?? [];
           const providerId = rows[0]?.provider_id ?? null;
-          if (providerId) {
-            const grossCents = rows.reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100), 0);
+          // Money that came in by card only: the part paid with make-up credit was earned when that credit
+          // was first bought (00276), so it is not a new sale.
+          const grossCents =
+            rows.reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100) - Number(r.credit_cents ?? 0), 0) +
+            addons.settledCents -
+            addons.creditCents -
+            unseatedCreditCents;
+          if (providerId && grossCents > 0) {
             await recordSale(admin, {
               providerId,
               source: 'booking',
@@ -532,6 +569,21 @@ export async function POST(request: Request) {
         const settled = await settleMonthlyInvoice(admin, session);
         if (!settled.ok) {
           return NextResponse.json({ error: 'Monthly invoice payment not recorded' }, { status: 500 });
+        }
+      }
+
+      // Add people to a booking already held (00273): the checkout pays for add-ons only.
+      if (kind === 'booking_addon') {
+        const paymentIntent = (session.payment_intent as string) ?? null;
+        const addons = await settleAddonRows(admin, addonRowIdsFromMetadata(session.metadata), paymentIntent);
+        if (addons.providerId && addons.settledCents - addons.creditCents > 0) {
+          await recordSale(admin, {
+            providerId: addons.providerId,
+            source: 'booking',
+            bookingId: addons.bookingId,
+            grossCents: addons.settledCents - addons.creditCents,
+            paymentIntentId: paymentIntent,
+          });
         }
       }
 
@@ -562,12 +614,16 @@ export async function POST(request: Request) {
         if (!result) {
           return NextResponse.json({ error: 'Package purchase not recorded' }, { status: 500 });
         }
+        // The pack is granted: the make-up credit held for it is spent (00276).
+        await settleHold(admin, session.metadata.credit_hold_id);
         if (!result.alreadyCredited && result.package) {
+          // Card money only: the part paid with make-up credit was earned when that credit was bought.
+          const packCreditCents = Number(session.metadata.credit_cents ?? 0) || 0;
           await recordSale(admin, {
             providerId: result.package.provider_id,
             source: 'package',
             packagePurchaseId: result.purchaseId,
-            grossCents: result.package.price_cents,
+            grossCents: result.package.price_cents - packCreditCents,
             paymentIntentId: (session.payment_intent as string) ?? null,
           });
           // Free-tier parents can't see Packages on /profile — this email

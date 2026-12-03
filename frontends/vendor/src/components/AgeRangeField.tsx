@@ -34,12 +34,14 @@ const ageText = (m: number) => {
   return r ? `${y}y ${r}m` : `${y} years`;
 };
 
-export function AgeRangeField({ min, max, onChange, inputCls }: {
+export function AgeRangeField({ min, max, onChange, inputCls, required = false }: {
   /** Months as strings, '' when blank — the drawer form's own values. */
   min: string;
   max: string;
   onChange: (min: string, max: string) => void;
   inputCls: string;
+  /** Shows the pink asterisk the form uses for required fields. */
+  required?: boolean;
 }) {
   const thisYear = new Date().getFullYear();
   // This year back to the oldest year still inside the 11-year cap.
@@ -83,7 +85,7 @@ export function AgeRangeField({ min, max, onChange, inputCls }: {
   return (
     <div>
       <div className="mb-1.5 flex items-center justify-between gap-3">
-        <label className="block text-sm font-medium text-gray-900">Age range</label>
+        <label className="block text-sm font-semibold text-gray-800">Age range{required && <> <span className="text-[#FA4D8D]">*</span></>}</label>
         <div role="tablist" aria-label="Enter ages as" className="inline-flex rounded-lg bg-gray-100 p-0.5">
           {tab('months', 'Months')}
           {tab('years', 'Birth year')}

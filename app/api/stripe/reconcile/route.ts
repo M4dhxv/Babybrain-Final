@@ -9,6 +9,9 @@ import { recordSale } from '@/lib/commercials';
 import { settleMonthlyInvoice } from '@/lib/monthly-invoice-payment';
 import { finalizeWixBookingCheckout } from '@/lib/wix/finalize-checkout';
 import { finalizeWixEventTicketCheckout } from '@/lib/wix/finalize-event-checkout';
+import { addonRowIdsFromMetadata, settleAddonRows } from '@/lib/booking-addons';
+import { settleHold } from '@/lib/make-up-credit';
+import { chargedSeatIds } from '@/lib/term-checkout-seats';
 
 /**
  * Apply the effect of a completed Stripe Checkout Session on return from
@@ -92,13 +95,16 @@ export async function POST(request: Request) {
     // function itself — safe to call even if the webhook already ran.
     const result = await purchasePackageAndBook(admin, session);
     if (!result || !result.package) return NextResponse.json({ error: 'Package not found' }, { status: 404 });
+    // The pack is granted: the make-up credit held for it is spent (00276). Idempotent.
+    await settleHold(admin, session.metadata?.credit_hold_id);
     if (result.alreadyCredited) return NextResponse.json({ applied: false, reason: 'already_credited' });
 
     await recordSale(admin, {
       providerId: result.package.provider_id,
       source: 'package',
       packagePurchaseId: result.purchaseId,
-      grossCents: result.package.price_cents,
+      // Card money only; the make-up credit part is not a new sale.
+      grossCents: result.package.price_cents - (Number(session.metadata?.credit_cents ?? 0) || 0),
       paymentIntentId: (session.payment_intent as string) ?? null,
     });
     // Free-tier parents can't see Packages on /profile — this email is
@@ -168,10 +174,8 @@ export async function POST(request: Request) {
     // the party straddled capacity (00104), in which case the checkout listed
     // the exact seats it charged and the waitlisted overflow is left alone.
     const groupId = session.metadata.booking_group_id ?? null;
-    const seatIds = (session.metadata.seat_ids ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    // A term checkout lists its seats too (lib/term-checkout-seats.ts).
+    const seatIds = chargedSeatIds(session.metadata);
     const paymentIntent = (session.payment_intent as string) ?? null;
 
     // confirm_paid_booking_seats (00180) re-checks capacity under a
@@ -181,12 +185,13 @@ export async function POST(request: Request) {
     // contested freed seat rather than each independently confirming it.
     // RLS is bypassed by the admin client, so scope reads/writes to this
     // parent's own bookings.
-    const { confirmedIds, tokenIds, failed } = await confirmPaidBookingSeats(admin, {
+    const { confirmedIds, tokenIds, unseatedCreditCents, failed } = await confirmPaidBookingSeats(admin, {
       seatIds,
       groupId,
       bookingId,
       paymentIntent,
       scopeUserId: user.id,
+      termGroupId: session.metadata.term_booking === 'term' ? groupId : null,
     });
     // Nothing was settled (the database did not answer). Say so rather than
     // "applied": the webhook is retried by Stripe and settles it.
@@ -199,16 +204,23 @@ export async function POST(request: Request) {
     // Confirmed seats and make-up-token seats both count toward gross (no
     // cash refunds, so a token seat's money is kept).
     const earnedIds = [...confirmedIds, ...tokenIds];
+    // Add-ons ticked at booking time ride on the same checkout (00273).
+    const addons = await settleAddonRows(admin, addonRowIdsFromMetadata(session.metadata), paymentIntent, user.id);
     if (earnedIds.length > 0) {
       const { data: booked } = await admin
         .from('bookings')
-        .select('amount, provider_id')
+        .select('amount, provider_id, credit_cents')
         .in('id', earnedIds)
         .eq('user_id', user.id);
       const rows = booked ?? [];
       const providerId = rows[0]?.provider_id ?? null;
-      if (providerId) {
-        const grossCents = rows.reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100), 0);
+      // Card money only; the make-up credit part is not a new sale (00276).
+      const grossCents =
+        rows.reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100) - Number(r.credit_cents ?? 0), 0) +
+        addons.settledCents -
+        addons.creditCents -
+        unseatedCreditCents;
+      if (providerId && grossCents > 0) {
         await recordSale(admin, {
           providerId,
           source: 'booking',
@@ -217,6 +229,25 @@ export async function POST(request: Request) {
           paymentIntentId: paymentIntent,
         });
       }
+    }
+    return NextResponse.json({ applied: true, kind });
+  }
+
+  // Add people to a booking already held (00273): the checkout paid for add-ons only.
+  if (kind === 'booking_addon') {
+    if (session.metadata?.user_id !== user.id) {
+      return NextResponse.json({ error: 'Not your checkout session' }, { status: 403 });
+    }
+    const paymentIntent = (session.payment_intent as string) ?? null;
+    const addons = await settleAddonRows(admin, addonRowIdsFromMetadata(session.metadata), paymentIntent, user.id);
+    if (addons.providerId && addons.settledCents - addons.creditCents > 0) {
+      await recordSale(admin, {
+        providerId: addons.providerId,
+        source: 'booking',
+        bookingId: addons.bookingId,
+        grossCents: addons.settledCents - addons.creditCents,
+        paymentIntentId: paymentIntent,
+      });
     }
     return NextResponse.json({ applied: true, kind });
   }
