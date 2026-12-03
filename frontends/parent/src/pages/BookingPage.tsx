@@ -2191,7 +2191,8 @@ export default function BookingPage() {
                         sessions: Math.min(...counts) === Math.max(...counts) ? `${counts[0]} sessions` : `${Math.min(...counts)} to ${Math.max(...counts)} sessions`,
                         range: `${sgDay(dates[0])} to ${sgDay(dates[dates.length - 1])}`,
                         slots: t.slots.map((s) => ({ label: s.label, venue: s.venue })),
-                        price: `${Math.min(...prices) === Math.max(...prices) ? `$${prices[0]}` : `From $${Math.min(...prices)}`}${early ? ` · early price until ${earlyDateLabel(early.until)}` : ""}`,
+                        price: Math.min(...prices) === Math.max(...prices) ? `$${prices[0]}` : `From $${Math.min(...prices)}`,
+                        priceNote: early ? `early price until ${earlyDateLabel(early.until)}` : undefined,
                       };
                     })}
                     selected={liveTerm.id}

@@ -570,7 +570,10 @@ const T: Record<string, Template> = {
       status === 'refund_due'
         ? p('Your refund is the amount you paid less the payment processing fee. It is processed by hand, and we will email you again once it has gone back to your original payment method.')
         : status === 'credit_issued'
-          ? p(`${credit ? `You now have a ${bold(credit)} credit` : 'You now have a credit'} with the provider, which you can use on another term of theirs${Number.isFinite(days) && days > 0 ? `, valid for ${days} days` : ''}.`)
+          ? str(d, 'make_up_token_id')
+            // 00286: a credit withdrawal is make-up credit, for any of the provider's activities.
+            ? p(`${credit ? `${bold(credit)} credit has` : 'Credit has'} been added to your make-up balance with the provider. You can spend it on any of their activities${Number.isFinite(days) && days > 0 ? `, valid for ${days} days` : ''}.`)
+            : p(`${credit ? `You now have a ${bold(credit)} credit` : 'You now have a credit'} with the provider, which you can use on another term of theirs${Number.isFinite(days) && days > 0 ? `, valid for ${days} days` : ''}.`)
           : status === 'no_refund'
             ? p('This term is non-refundable, so there is nothing to refund.')
             : p('Nothing had been paid, so there is nothing to refund.');

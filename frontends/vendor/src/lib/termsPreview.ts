@@ -172,7 +172,7 @@ export type Term = {
    */
   withdrawSet: boolean;
   withdrawAllowed: boolean;
-  /** money = what they paid less Stripe's fee (processed by hand); credit = dollar credit for another term; none = no refund. */
+  /** money = what they paid less Stripe's fee (processed by hand; no longer offered for new terms); credit = make-up credit for any of the vendor's activities (00286); none = no refund. */
   withdrawMode: WithdrawMode;
   /** How long a credit lasts. */
   creditDays: number;
@@ -1245,7 +1245,8 @@ export function withdrawalNotice(
     return {
       tone: 'info',
       title: 'Withdrawing',
-      text: `You can withdraw${until}. You'll get a credit for what you paid, to use on another term with ${who}, valid for ${p.creditDays} days. It isn't refunded to your original payment method.`,
+      // 00286: issued as make-up credit, spendable on any of the provider's activities.
+      text: `You can withdraw${until}. You'll get a credit for what you paid, to spend on any activity with ${who}, valid for ${p.creditDays} days. It isn't refunded to your original payment method.`,
     };
   }
   return {
@@ -1285,6 +1286,8 @@ type WithdrawalDbRow = {
   terms: { name: string } | null; children: { name: string } | null;
   term_credits: { expires_at: string } | null;
   make_up_cents?: number;
+  /** 00286: the make-up credit lot a 'credit' withdrawal issued. */
+  make_up_tokens?: { expires_at: string | null } | null;
 };
 
 const WITHDRAWAL_COLS =
@@ -1295,8 +1298,9 @@ export async function fetchTermWithdrawals(termIds: string[]): Promise<TermWithd
   if (termIds.length === 0) return [];
   const read = (cols: string) =>
     db.from('term_withdrawals').select(cols).in('term_id', termIds).order('created_at', { ascending: false });
-  let { data, error } = await read(`${WITHDRAWAL_COLS}, make_up_cents`);
-  // A database without 00285 has no make_up_cents: read the rest.
+  let { data, error } = await read(`${WITHDRAWAL_COLS}, make_up_cents, make_up_tokens(expires_at)`);
+  // A database without 00286 has no make_up_token_id, and one without 00285 no make_up_cents: read the rest.
+  if (error) ({ data, error } = await read(`${WITHDRAWAL_COLS}, make_up_cents`));
   if (error) ({ data, error } = await read(WITHDRAWAL_COLS));
   if (error) throw error;
   return ((data ?? []) as unknown as WithdrawalDbRow[]).map((r) => ({
@@ -1308,7 +1312,7 @@ export async function fetchTermWithdrawals(termIds: string[]): Promise<TermWithd
     status: r.status,
     paid: toDollars(r.paid_cents),
     credit: toDollars(r.credit_cents),
-    creditExpiresAt: r.term_credits?.expires_at ?? null,
+    creditExpiresAt: r.make_up_tokens?.expires_at ?? r.term_credits?.expires_at ?? null,
     makeUp: toDollars(r.make_up_cents ?? 0),
     fee: r.fee_cents != null ? toDollars(r.fee_cents) : null,
     refund: r.refund_cents != null ? toDollars(r.refund_cents) : null,

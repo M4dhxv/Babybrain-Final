@@ -707,7 +707,8 @@ export default function ActivityDetailPage() {
           ...(s.offers.package && packagesOpen && packs.length > 0 ? ["Packs"] : []),
         ],
       })),
-      price: `${Math.min(...prices) === Math.max(...prices) ? money(prices[0]) : `From ${money(Math.min(...prices))}`}${early ? ` · early price until ${earlyDateLabel(early.until)}` : ""}`,
+      price: Math.min(...prices) === Math.max(...prices) ? money(prices[0]) : `From ${money(Math.min(...prices))}`,
+      priceNote: early ? `early price until ${earlyDateLabel(early.until)}` : undefined,
     };
   });
   // "Enrollment options" lists a term only where some group can be enrolled in for the whole term.

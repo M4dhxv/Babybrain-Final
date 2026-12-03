@@ -103,7 +103,8 @@ export function withdrawalNotice(
     return {
       tone: "info",
       title: "Withdrawing",
-      text: `You can withdraw${until}. You'll get a credit for what you paid, to use on another term with ${who}, valid for ${p.creditDays} days. It isn't refunded to your original payment method.`,
+      // 00286: issued as make-up credit, spendable on any of the provider's activities.
+      text: `You can withdraw${until}. You'll get a credit for what you paid, to spend on any activity with ${who}, valid for ${p.creditDays} days. It isn't refunded to your original payment method.`,
     };
   }
   return {
@@ -508,7 +509,8 @@ export function flexibleOffering(t: LiveTerm, money: (n: number) => string) {
       label: `Choose 1 of ${t.slots.filter((s) => s.groupId === g.id).length} · ${g.name}`,
       venue: null as string | null,
     })),
-    price: `${money(t.price - (earlyNow(t)?.off ?? 0))} for ${t.groups.length} sessions a week${earlyNow(t) ? ` (early price until ${earlyDateLabel(earlyNow(t)!.until)})` : ""}`,
+    price: money(t.price - (earlyNow(t)?.off ?? 0)),
+    priceNote: `for ${t.groups.length} sessions a week${earlyNow(t) ? ` · early price until ${earlyDateLabel(earlyNow(t)!.until)}` : ""}`,
   };
 }
 

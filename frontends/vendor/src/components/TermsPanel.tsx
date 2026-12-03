@@ -260,7 +260,9 @@ function GroupOffers({
               <div>
                 {/* One limit for the whole term (the database counts trials per child), set here. */}
                 <label className={labelCls}>Trial sessions per child</label>
-                <NumberInput min="1" max="10" className={inputCls} value={String(t.trialLimit)} onChange={(e) => setTerm({ trialLimit: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} aria-label="Trial sessions per child" />
+                {/* Sheet 3 Dec, row 63: clamping on every keystroke left only 1 or 10 (clear it and it snapped
+                    back to 1, then "13" became 10). The box now holds what is typed; saving checks 1 to 10. */}
+                <NumberInput min="1" max="10" placeholder="1 to 10" className={inputCls} value={t.trialLimit > 0 ? String(t.trialLimit) : ''} onChange={(e) => setTerm({ trialLimit: e.target.value === '' ? 0 : Math.min(99, Number(e.target.value)) })} aria-label="Trial sessions per child" />
                 {t.slots.filter((x) => x.offerTrial).length > 1 && <p className={cn('mt-1.5', hintCls)}>The same for every group that offers a trial.</p>}
               </div>
             </div>
@@ -734,6 +736,7 @@ function TermForm({
       if (t.earlyPrice < 0 || t.earlyPrice >= t.price) return setError('The early price has to be lower than the full term price.');
     }
     if (t.allowTrial && t.trialLimit < 1) return setError('Set how many trial sessions one child can take.');
+    if (t.allowTrial && t.trialLimit > 10) return setError('A child can take at most 10 trial sessions.');
     setError(null);
     onSave({ ...t, name: t.name.trim(), status });
   }
@@ -1306,10 +1309,15 @@ function TermForm({
           const choice: 'unset' | 'no' | WithdrawMode = !t.withdrawSet ? 'unset' : !t.withdrawAllowed ? 'no' : t.withdrawMode;
           const choose = (c: 'no' | WithdrawMode) =>
             set(c === 'no' ? { withdrawSet: true, withdrawAllowed: false } : { withdrawSet: true, withdrawAllowed: true, withdrawMode: c });
+          // Sheet 3 Dec, row 65: "money back, less processing fee" is no longer offered. A term that
+          // already uses it still shows it, so its families' policy stays visible.
           const options: { id: 'no' | WithdrawMode; title: string; text: string }[] = [
             { id: 'no', title: 'No withdrawals, no refund', text: "Parents can't withdraw themselves. They may contact you, and, if you wish, you can withdraw them from your profile and choose whether or not they receive a refund." },
-            { id: 'money', title: 'Withdraw: money back, less processing fee', text: "They get what they paid less Stripe's processing fee. You process the refund by hand and record it here." },
-            { id: 'credit', title: 'Withdraw: credit for another term', text: 'They get a dollar credit with you, spendable on any later term, for a number of days you choose.' },
+            ...(choice === 'money'
+              ? [{ id: 'money' as const, title: 'Withdraw: money back, less processing fee', text: "They get what they paid less Stripe's processing fee. You process the refund by hand and record it here. No longer offered for new terms." }]
+              : []),
+            // Row 66; issued as make-up credit since 00286.
+            { id: 'credit', title: 'Withdraw: issue credit', text: 'The parent gets a credit which can be spent on any of your activities, valid for the number of days you specify.' },
             { id: 'none', title: 'Withdraw: no refund', text: "They can leave, but get nothing back. Parents see a no-refund disclaimer beside the booking button." },
           ];
           return (
@@ -1346,7 +1354,7 @@ function TermForm({
                     <NumberInput min="1" max="1825" disabled={locked} className={inputCls} value={String(t.creditDays)} onChange={(e) => set({ creditDays: Math.max(1, Math.min(1825, Number(e.target.value) || 1)) })} aria-label="Days a credit lasts" />
                   </div>
                   <div className="flex items-end">
-                    <p className={hintCls}>The credit is for the amount they paid, and can only be spent on your terms.</p>
+                    <p className={hintCls}>The credit is for the amount they paid, and goes into their make-up token balance with you.</p>
                   </div>
                 </div>
               )}

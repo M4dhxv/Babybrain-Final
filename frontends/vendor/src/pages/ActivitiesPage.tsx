@@ -57,7 +57,7 @@ import { AgeRangeField } from '@/components/AgeRangeField';
 import { Switch } from '@/components/ui/switch';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { PoliciesManager } from '@/components/PoliciesManager';
-import { AddOnsManager } from '@/components/AddOnsManager';
+import { AddOnsManager, insertPendingAddOns, type PendingAddOn } from '@/components/AddOnsManager';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -78,7 +78,7 @@ import { fetchTermSlotStats, headlineParts, saveTerm, skipTermSession, termHeadl
 import { SectionCard, SectionStatus, TONES, ToggleRow, type FormIssue, type Tone } from '@/components/FormKit';
 import { MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS, monthlyPreviewEnabled, setMonthlyEnabled, useMonthlyEnabledMap } from '@/lib/monthlyBilling';
 import { BookModeChoice, EnrolmentOptions, TermComboPanel, TermEnrolPanel, TermPicker, TermSessionPicker, UpcomingSchedule, buildTermView, offeringFor, oneOffFor, quoteFor, sgDay, sgTime, type BookMode } from '@/components/ParentTermBooking';
-import { DayPricesEditor, dayPricesFromJson, dayPricesToJson, type DayPrices } from '@/components/DayPricesEditor';
+import { DayPricesEditor, dayPricesFromJson, dayPricesSummary, dayPricesToJson, type DayPrices } from '@/components/DayPricesEditor';
 import { WixFormHandling } from '@/components/WixFormHandling';
 import type { Activity, ActivityCategory, VendorCategory } from '@/lib/database.types';
 
@@ -92,6 +92,10 @@ const FORM_SECTIONS: { id: string; title: string; icon: LucideIcon; tone: Tone }
   { id: 'rules', title: 'Booking rules', icon: ShieldCheck, tone: 'amber' },
   { id: 'parents', title: 'Parent info', icon: MessageCircle, tone: 'teal' },
 ];
+
+/** Companion mode (00273, "Include a free companion with each ticket") is not offered: issues sheet
+ *  3 Dec, row 52. The switch is hidden and saving an activity turns it off. Flip to bring it back. */
+const COMPANIONS_OFFERED = false;
 
 /**
  * The activities table's column tracks. The header and every body row are
@@ -521,6 +525,10 @@ export default function ActivitiesPage() {
   const [form, setForm] = useState(emptyForm);
   // "Add a second question" clicked, before anything is typed in it (00252).
   const [showSecondQ, setShowSecondQ] = useState(false);
+  // The weekday-price editor under Price, opened from the pink link in its description.
+  const [dayPricesOpen, setDayPricesOpen] = useState(false);
+  // Additional-people prices set on an activity not saved yet; written once it has an id (row 60).
+  const [pendingAddOns, setPendingAddOns] = useState<PendingAddOn[]>([]);
   // A Wix Event–backed activity's price is the cheapest of its ticket types,
   // pulled live from Wix on every sync (lib/wix/events-sync.ts). Anything a
   // vendor typed here would be overwritten on the next run, so the price
@@ -1530,6 +1538,8 @@ export default function ActivitiesPage() {
     setCopyFrom(null);
     setCopySource(null);
     setShowSecondQ(false);
+    setDayPricesOpen(false);
+    setPendingAddOns([]);
     setForm(emptyForm);
     setFormError(null);
     setShowDrawer(true);
@@ -1541,6 +1551,8 @@ export default function ActivitiesPage() {
     setCopyFrom(null);
     setCopySource(null);
     setShowSecondQ(false);
+    setDayPricesOpen(false);
+    setPendingAddOns([]);
     setForm(formFrom(a));
     setPriceOverridden((a.wix_locked_fields ?? []).includes('price'));
     setFormError(null);
@@ -1578,6 +1590,17 @@ export default function ActivitiesPage() {
       (e) => console.error('[ActivitiesPage] could not count the sessions to copy', e),
     );
     setShowSecondQ(false);
+    setDayPricesOpen(false);
+    setPendingAddOns([]);
+    // The copy offers the same additional-people prices; they are written when it is saved.
+    if (a.allow_additional_people) {
+      void (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: unknown) => { order: (c: string) => PromiseLike<{ data: unknown }> } } } })
+        .from('activity_addons')
+        .select('id, name, price_cents, max_per_booking, min_age, max_age, active, sort_order')
+        .eq('activity_id', a.id)
+        .order('sort_order')
+        .then(({ data }) => setPendingAddOns(((data ?? []) as PendingAddOn[]).map((r) => ({ ...r, id: `copy-${r.id}` }))));
+    }
     setForm({ ...formFrom(a), title: '' });
     setPriceOverridden(false);
     setFormError(null);
@@ -1750,7 +1773,13 @@ export default function ActivitiesPage() {
     if (cutoffErr) { setFormError(cutoffErr); return; }
     // Additional people (00273) need at least one price set by the vendor, otherwise parents are shown nothing.
     if (!isWixLinked && form.allow_additional_people) {
-      if (!editingId) { setFormError('Save this activity first, then switch on additional people and set their price.'); return; }
+      if (!editingId) {
+        // Also a form issue (above), so this only guards a save that slipped past it.
+        if (!pendingAddOns.some((r) => r.active && r.price_cents > 0)) {
+          setFormError('Set a price for additional people, or switch them off.');
+          return;
+        }
+      } else {
       const { data: priced } = await (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => { gt: (c: string, v: number) => PromiseLike<{ data: unknown }> } } } } })
         .from('activity_addons')
         .select('id')
@@ -1758,8 +1787,9 @@ export default function ActivitiesPage() {
         .eq('active', true)
         .gt('price_cents', 0);
       if (((priced ?? []) as unknown[]).length === 0) {
-        setFormError('Set a price for additional people (Add a price), or switch them off.');
+        setFormError('Set a price for additional people, or switch them off.');
         return;
+      }
       }
     }
     setSaving(true);
@@ -1871,7 +1901,7 @@ export default function ActivitiesPage() {
       // to the row, so saving an activity still works on a database without that migration.
       ...(form.companion_enabled || form.allow_additional_people || editingActivity?.companion_enabled !== undefined
         ? {
-            companion_enabled: form.companion_enabled,
+            companion_enabled: COMPANIONS_OFFERED && form.companion_enabled,
             companion_count: Math.max(1, Math.min(4, Math.round(Number(form.companion_count) || 1))),
             companion_type: form.companion_type,
             allow_additional_people: form.allow_additional_people,
@@ -1895,6 +1925,12 @@ export default function ActivitiesPage() {
       createdId = res.data?.id ?? null;
     }
     if (error) { setSaving(false); setFormError(error.message); return; }
+
+    // A new activity's additional-people prices, held until it had an id (row 60).
+    if (createdId && !isWixLinked && form.allow_additional_people && pendingAddOns.length > 0) {
+      const addOnErr = await insertPendingAddOns(createdId, provider.id, pendingAddOns);
+      if (addOnErr) toast.error('Activity saved, but the additional people prices could not be. Edit the activity to add them again.', { description: addOnErr });
+    }
 
     // Duplicate with "copy the schedule" ticked: give the new draft the original's upcoming
     // sessions, same dates and times. Bookings, waitlists and pauses stay behind. Best-effort: the
@@ -2073,12 +2109,13 @@ export default function ActivitiesPage() {
     if (ageMax != null && ageMax > 132) err('where', 'Maximum age can be at most 132 months (11 years).');
     if (ageMin != null && ageMin > 132) err('where', 'Minimum age can be at most 132 months (11 years).');
     if (ageMin != null && ageMax != null && ageMin > ageMax) err('where', "Minimum age can't be higher than the maximum age.");
-    if (ageMin == null && ageMax == null) warn('where', 'No age range set. Parents will see the activity as suitable for every age up to 11.');
+    // Age range, venue and price are required (pink asterisk, sheet 3 Dec): errors, not suggestions.
+    if (ageMin == null || ageMax == null) err('where', 'Add age range so parents know if this is suitable for their child.');
     if (!isWixLinked) {
       if (!form.default_capacity || Number(form.default_capacity) < 1) err('where', 'Set how many children each session holds.');
       if (form.price !== '' && Number(form.price) < 0) err('where', "Price can't be negative.");
-      if (form.price === '') warn('where', 'No price set. Parents will see "Price on enquiry" and can still book.');
-      if (!form.is_custom_location && !form.location_id) warn('where', "No venue chosen. Parents won't see where to go.");
+      if (form.price === '') err('where', 'Set the price parents will pay for a single session.');
+      if (!form.is_custom_location && !form.location_id) err('where', 'Choose a venue so parents know where this will take place.');
     }
     if (form.image_source === 'custom' && form.image_urls.length === 0) {
       warn('photos', 'No photos uploaded for this activity. Parents will see a placeholder.');
@@ -2088,11 +2125,13 @@ export default function ActivitiesPage() {
     }
     const cutoffProblem = cutoffTooLong(form.booking_cutoff_minutes);
     if (cutoffProblem) err('rules', cutoffProblem);
-    if (!form.allow_cancellation && !cancellationLocked) {
-      warn('rules', 'Cancellations are off. Parents are told the booking is non-cancellable and the place cannot be handed back.');
+    // Cancellations off: the notice under the switch says so; no second warning up here (sheet 3 Dec, row 58).
+    // A new activity's additional-people prices are held on the page until it is saved (row 60).
+    if (!isWixLinked && form.allow_additional_people && !editingId && !pendingAddOns.some((r) => r.active && r.price_cents > 0)) {
+      err('rules', 'Set a price for additional people, or switch them off.');
     }
     if (form.info_request_enabled && !form.info_request_prompt.trim()) {
-      err('parents', 'Say what you are asking parents for, or turn the question off. Parents cannot book without answering it.');
+      err('rules', 'Say what you are asking parents for, or turn the question off. Parents cannot book without answering it.');
     }
   }
   const formErrorCount = formIssues.filter((i) => i.level === 'error').length;
@@ -2757,22 +2796,6 @@ export default function ActivitiesPage() {
             </SectionCard>
 
             <SectionCard id="where" icon={MapPin} tone="blue" title="Who, where and how much" subtitle="Age range, venue, price and how many children each session holds." issues={formIssues.filter((i) => i.section === 'where')}>
-            {monthlyOn && !isWixLinked && (
-              <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
-                <ToggleRow
-                  title="Offer monthly billing"
-                  hint={monthlyToggle
-                    ? `On. Parents choose when they book: pay per booking as usual, or enrol in monthly billing. Monthly parents book any number of sessions at the session price, are invoiced on the 1st for the month just ended, and have until the end of the ${MONTHLY_DUE_DAY}th to pay; until then they can't book more. Leaving takes ${MONTHLY_NOTICE_DAYS} days' notice.`
-                    : 'Let parents choose monthly billing instead of paying per booking. Everyone else still pays per booking, with packs and make-up tokens as usual.'}
-                  checked={monthlyToggle}
-                  disabled={!editingId || activityHasTerms}
-                  disabledReason={!editingId
-                    ? 'Save the activity first, then turn monthly billing on.'
-                    : 'Monthly billing and terms can’t both be on. This activity has terms.'}
-                  onChange={setMonthlyToggle}
-                />
-              </div>
-            )}
             {priceOverridable && (
               <div>
                 <label className="mb-1.5 block text-sm font-semibold text-gray-800">Price (SGD per session)</label>
@@ -2823,19 +2846,12 @@ export default function ActivitiesPage() {
               max={form.age_max_months}
               onChange={(lo, hi) => setForm((f) => ({ ...f, age_min_months: lo, age_max_months: hi }))}
               inputCls={inputCls}
+              required
             />
             {!isWixLinked && (
               <>
             <div>
-              <div className="mb-4 rounded-xl border border-gray-200 bg-gray-50 p-4">
-                <ToggleRow
-                  title="We travel to the customer"
-                  hint="Private sessions at the family's home or a place they choose. No fixed venue is shown."
-                  checked={form.is_custom_location}
-                  onChange={(v) => setForm({ ...form, is_custom_location: v, location_id: v ? '' : form.location_id })}
-                />
-              </div>
-              <label className="mb-1.5 block text-sm font-semibold text-gray-800">Venue</label>
+              <label className="mb-1.5 block text-sm font-semibold text-gray-800">Venue <span className="text-[#FA4D8D]">*</span></label>
               {form.is_custom_location ? (
                 <>
                   <input
@@ -2866,9 +2882,18 @@ export default function ActivitiesPage() {
               )}
                 </>
               )}
+              {/* Below the venue it replaces when on (sheet 3 Dec). */}
+              <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                <ToggleRow
+                  title="We travel to the customer"
+                  hint="Private sessions at the family's home or a place they choose. No fixed venue is shown."
+                  checked={form.is_custom_location}
+                  onChange={(v) => setForm({ ...form, is_custom_location: v, location_id: v ? '' : form.location_id })}
+                />
+              </div>
             </div>
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-gray-800">Price (SGD per session)</label>
+                <label className="mb-1.5 block text-sm font-semibold text-gray-800">Price (SGD per session) <span className="text-[#FA4D8D]">*</span></label>
                 <NumberInput
                 
                   min="0"
@@ -2878,15 +2903,42 @@ export default function ActivitiesPage() {
                   value={form.price}
                   onChange={(e) => setForm({ ...form, price: e.target.value })}
                 />
-                <p className="mt-1 text-xs text-gray-500">
-                  Default price. Each group and one-off session can be priced differently under Manage schedule.
-                </p>
-              {<DayPricesEditor value={form.day_prices} onChange={(v) => setForm((f) => ({ ...f, day_prices: v }))} basePrice={form.price} />}
+                {/* Sheet 3 Dec, row 56. A session priced individually keeps its price when this changes
+                    (sessionPriceOverride stores null only for sessions on the default). */}
+                {!dayPricesOpen && (
+                  <p className="mt-1 text-xs text-gray-500">
+                    Default price for every future single session.{' '}
+                    {dayPricesSummary(form.day_prices) && <span className="font-medium text-gray-700">{dayPricesSummary(form.day_prices)}. </span>}
+                    <button type="button" onClick={() => setDayPricesOpen(true)} className="font-medium text-[#FA4D8D] hover:underline">
+                      {dayPricesSummary(form.day_prices) ? 'Change prices for certain days' : 'Set different prices for certain days'}
+                    </button>
+                    . Or specific sessions can be priced differently under Manage Schedule, and keep that price when this one changes. Term packages and pricing can also be added under Manage Schedule.
+                  </p>
+                )}
+                <DayPricesEditor value={form.day_prices} onChange={(v) => setForm((f) => ({ ...f, day_prices: v }))} basePrice={form.price} open={dayPricesOpen} onOpenChange={setDayPricesOpen} />
               </div>
+            {/* Below the price it bills by (sheet 3 Dec). */}
+            {monthlyOn && !isWixLinked && (
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+                <ToggleRow
+                  title="Offer monthly billing"
+                  hint={monthlyToggle
+                    ? `On. Parents choose when they book: pay per booking as usual, or enrol in monthly billing. Monthly parents book any number of sessions at the session price, are invoiced on the 1st for the month just ended, and have until the end of the ${MONTHLY_DUE_DAY}th to pay; until then they can't book more. Leaving takes ${MONTHLY_NOTICE_DAYS} days' notice.`
+                    : 'Let parents choose monthly billing instead of paying per booking. Everyone else still pays per booking, with packs and make-up tokens as usual.'}
+                  checked={monthlyToggle}
+                  disabled={!editingId || activityHasTerms}
+                  disabledReason={!editingId
+                    ? 'Save the activity first, then turn monthly billing on.'
+                    : 'Monthly billing and terms can’t both be on. This activity has terms.'}
+                  onChange={setMonthlyToggle}
+                />
+              </div>
+            )}
             <div>
               <label className="mb-1.5 block text-sm font-semibold text-gray-800">Capacity <span className="text-[#FA4D8D]">*</span></label>
               <NumberInput min="1" required placeholder="e.g. 12" className={inputCls} value={form.default_capacity} onChange={(e) => setForm({ ...form, default_capacity: e.target.value })} />
-              <p className="mt-1 text-xs text-gray-500">{"Applies to upcoming sessions that haven't been set individually, and pre-fills new ones. Override a single session under Manage schedule."}</p>
+              {/* Sheet 3 Dec, row 57. Only sessions still on the old default follow a change (see the cascade in save). */}
+              <p className="mt-1 text-xs text-gray-500">Applies to every future session, except ones whose capacity was set individually. Capacity for specific sessions can be adjusted under Manage Schedule.</p>
             </div>
               </>
             )}
@@ -3015,7 +3067,7 @@ export default function ActivitiesPage() {
             </SectionCard>
 
             {/* 2.2: cancellation & rescheduling policy for this class */}
-            <SectionCard id="rules" icon={ShieldCheck} tone="amber" title="Booking rules" subtitle="When parents can book, cancel or reschedule, and what happens to their payment." issues={formIssues.filter((i) => i.section === 'rules')}>
+            <SectionCard id="rules" icon={ShieldCheck} tone="amber" title="Booking rules" subtitle="When parents can book, cancel or reschedule, what happens to their payment, and what they must answer before checkout." issues={formIssues.filter((i) => i.section === 'rules')}>
             <div className="space-y-5">
               {cancellationLocked ? (
                 /* Wix Events and Courses can't be cancelled through BabyBrain
@@ -3079,10 +3131,14 @@ export default function ActivitiesPage() {
                   onChange={(v) => setForm({ ...form, allow_rescheduling: v })}
                 />
               </div>
-              {form.allow_rescheduling && (
+              {form.allow_rescheduling ? (
                 <div>
                   <label className="mb-1 block text-[13px] font-semibold text-gray-700">Rescheduling cut-off (hours before session)</label>
                   <NumberInput min="0" className={inputCls} value={form.reschedule_cutoff_hours} onChange={(e) => setForm({ ...form, reschedule_cutoff_hours: e.target.value })} />
+                </div>
+              ) : (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                  Parents will not be able to reschedule the booking themselves.
                 </div>
               )}
 
@@ -3120,87 +3176,8 @@ export default function ActivitiesPage() {
               )}
             </div>
 
-            {/* Companion mode (migration 00273): free people included with every ticket. */}
-            {!isWixLinked && provider && (
-              <div className="space-y-3 pt-2 border-t border-gray-100">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-gray-900">Include a free companion with each ticket</div>
-                    <div className="text-xs text-gray-500">
-                      For classes where a child comes with a grown-up (or a friend). Every ticket covers the child plus the companion(s) below, at no extra cost. They don&rsquo;t use a class place.
-                    </div>
-                  </div>
-                  <Switch checked={form.companion_enabled} disabled={!canManage} onCheckedChange={(v) => setForm({ ...form, companion_enabled: v })} />
-                </div>
-                {form.companion_enabled && (
-                  <div className="space-y-3 rounded-xl border border-pink-200 bg-pink-50/40 p-3">
-                    <div className="flex flex-wrap items-end gap-4">
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-gray-600">The companion is</label>
-                        <div className="inline-flex overflow-hidden rounded-xl border border-gray-200 text-sm">
-                          {(['adult', 'child'] as const).map((t) => (
-                            <button
-                              key={t}
-                              type="button"
-                              disabled={!canManage}
-                              onClick={() => setForm({ ...form, companion_type: t })}
-                              className={`px-4 py-2 ${form.companion_type === t ? 'bg-pink-500 font-medium text-white' : 'bg-white text-gray-700 hover:bg-pink-50'}`}
-                            >
-                              {t === 'adult' ? 'An adult' : 'A child'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="w-32">
-                        <label className="mb-1 block text-xs font-medium text-gray-600">Free per ticket</label>
-                        <NumberInput min="1" max="4" className={inputCls} value={form.companion_count} disabled={!canManage} onChange={(e) => setForm({ ...form, companion_count: e.target.value })} />
-                      </div>
-                    </div>
-                    <p className="text-xs text-gray-600">
-                      Parents are shown a notice and a name and age box for each companion. If they enter a name, an age is required so we can check it
-                      {form.companion_type === 'adult' ? ' is an adult (15 and over)' : ' is a child (12 and under)'}. A wrong age stops the booking. A booking made for a child alone is fine; they can leave the companion blank.
-                    </p>
-                    <p className="text-xs text-gray-600">
-                      Packs: a pack for this class must be for this class only, and parents can&rsquo;t add additional people to a booking made with a pack.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Additional people with their own prices (migration 00273). Off by default. */}
-            {!isWixLinked && provider && (
-              <div className="space-y-3 pt-2 border-t border-gray-100">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-gray-900">Let parents add additional guests</div>
-                    <div className="text-xs text-gray-500">
-                      These can be added at the time of booking or after from the booking tab on the parents profile.
-                    </div>
-                  </div>
-                  <Switch checked={form.allow_additional_people} disabled={!canManage || !editingId} onCheckedChange={(v) => setForm({ ...form, allow_additional_people: v })} />
-                </div>
-                {!editingId && (
-                  <p className="text-xs text-gray-500">Save this activity first, then edit it to switch this on and set a price. A price is required.</p>
-                )}
-                {form.allow_additional_people && editingId && (
-                  <AddOnsManager activityId={editingId} providerId={provider.id} canManage={canManage} />
-                )}
-                {/* Prices above save the moment they are added, but this switch only saves with the activity. */}
-                {editingId && form.allow_additional_people !== (editingActivity?.allow_additional_people ?? false) && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
-                    {form.allow_additional_people
-                      ? 'Not switched on yet. Prices save as you add them, but parents will not see additional people until you press Save at the bottom of this form.'
-                      : 'Not switched off yet. Press Save at the bottom of this form to stop offering additional people.'}
-                  </p>
-                )}
-              </div>
-            )}
-            </SectionCard>
-
-            {/* Bespoke information request (QA 21/08) */}
-            <SectionCard id="parents" icon={MessageCircle} tone="teal" title="What parents are told" subtitle="Extra questions before booking, what to bring, and the note shown after they book." issues={formIssues.filter((i) => i.section === 'parents')}>
-            <div className="space-y-5">
+            {/* Questions parents must answer before checkout: a booking rule (sheet 3 Dec, row 61). */}
+            <div className="space-y-5 border-t border-gray-100 pt-5">
               <ToggleRow
                 title="Ask parents for extra information"
                 hint="For anything you need before the session, for example an address when you host at their condo."
@@ -3285,8 +3262,77 @@ export default function ActivitiesPage() {
               )}
             </div>
 
+            {/* Companion mode (migration 00273): free people included with every ticket. */}
+            {COMPANIONS_OFFERED && !isWixLinked && provider && (
+              <div className="space-y-3 pt-2 border-t border-gray-100">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-medium text-gray-900">Include a free companion with each ticket</div>
+                    <div className="text-xs text-gray-500">
+                      For classes where a child comes with a grown-up (or a friend). Every ticket covers the child plus the companion(s) below, at no extra cost. They don&rsquo;t use a class place.
+                    </div>
+                  </div>
+                  <Switch checked={form.companion_enabled} disabled={!canManage} onCheckedChange={(v) => setForm({ ...form, companion_enabled: v })} />
+                </div>
+                {form.companion_enabled && (
+                  <div className="space-y-3 rounded-xl border border-pink-200 bg-pink-50/40 p-3">
+                    <div className="flex flex-wrap items-end gap-4">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-gray-600">The companion is</label>
+                        <div className="inline-flex overflow-hidden rounded-xl border border-gray-200 text-sm">
+                          {(['adult', 'child'] as const).map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              disabled={!canManage}
+                              onClick={() => setForm({ ...form, companion_type: t })}
+                              className={`px-4 py-2 ${form.companion_type === t ? 'bg-pink-500 font-medium text-white' : 'bg-white text-gray-700 hover:bg-pink-50'}`}
+                            >
+                              {t === 'adult' ? 'An adult' : 'A child'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="w-32">
+                        <label className="mb-1 block text-xs font-medium text-gray-600">Free per ticket</label>
+                        <NumberInput min="1" max="4" className={inputCls} value={form.companion_count} disabled={!canManage} onChange={(e) => setForm({ ...form, companion_count: e.target.value })} />
+                      </div>
+                    </div>
+                    <p className="text-xs text-gray-600">
+                      Parents are shown a notice and a name and age box for each companion. If they enter a name, an age is required so we can check it
+                      {form.companion_type === 'adult' ? ' is an adult (15 and over)' : ' is a child (12 and under)'}. A wrong age stops the booking. A booking made for a child alone is fine; they can leave the companion blank.
+                    </p>
+                    <p className="text-xs text-gray-600">
+                      Packs: a pack for this class must be for this class only, and parents can&rsquo;t add additional people to a booking made with a pack.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Additional people with their own prices (migration 00273). Off by default. */}
+            {!isWixLinked && provider && (
+              <div className="space-y-3 pt-2 border-t border-gray-100">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-medium text-gray-900">Let parents add additional guests</div>
+                    <div className="text-xs text-gray-500">
+                      These can be added at the time of booking or after from the booking tab on the parents profile.
+                    </div>
+                  </div>
+                  <Switch checked={form.allow_additional_people} disabled={!canManage} onCheckedChange={(v) => setForm({ ...form, allow_additional_people: v })} />
+                </div>
+                {/* Sheet 3 Dec, row 60: works on a new activity too, and no extra wording. */}
+                {form.allow_additional_people && (
+                  <AddOnsManager activityId={editingId} providerId={provider.id} canManage={canManage} pending={pendingAddOns} onPendingChange={setPendingAddOns} />
+                )}
+              </div>
+            )}
+            </SectionCard>
+
+            <SectionCard id="parents" icon={MessageCircle} tone="teal" title="What parents are told" subtitle="What to bring, and the note shown after they book." issues={formIssues.filter((i) => i.section === 'parents')}>
             {/* What parents see after booking (QA 24/08 + 28/08) */}
-            <div className="space-y-5 border-t border-gray-100 pt-5">
+            <div className="space-y-5">
               <div>
                 <label className="mb-1.5 block text-sm font-semibold text-gray-800">What to bring &amp; know</label>
                 <textarea
@@ -3297,7 +3343,7 @@ export default function ActivitiesPage() {
                   value={form.what_to_bring}
                   onChange={(e) => setForm({ ...form, what_to_bring: e.target.value })}
                 />
-                <p className="mt-1 text-xs text-gray-500">Shown on the activity page and after booking. Leave blank for our general guidance.</p>
+                <p className="mt-1 text-xs text-gray-500">Shown on the confirmation screen once a parent has booked. Leave blank for our general guidance.</p>
               </div>
               <div>
                 <label className="mb-1.5 block text-sm font-semibold text-gray-800">Booking confirmation note</label>

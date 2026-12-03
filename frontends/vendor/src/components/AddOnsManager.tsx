@@ -11,8 +11,10 @@ import { supabase } from '@/lib/supabase';
  * (migration 00273): e.g. "Adult +$12", "Sibling +$8". They sit on top of the class price, can be
  * added to a booking the parent already holds, and never use a class place.
  *
- * Saves each row as it is edited (like the other managers), so it needs an activity that already
- * exists. Only owners and managers can change them; staff see them read-only.
+ * For an activity that exists, saves each row as it is edited (like the other managers). For a new
+ * activity (no id yet) the rows are kept in `pending` and the page inserts them once the activity is
+ * saved (issues sheet 3 Dec, row 60: no "save first, then come back"). Only owners and managers can
+ * change them; staff see them read-only.
  */
 export type AddOn = {
   id: string;
@@ -38,9 +40,35 @@ type Loose = {
 const db = supabase as unknown as Loose;
 
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-pink-300';
+/** For the saved rows' boxes, which set their own width (w-full would win over it). */
+const cellCls = inputCls.replace('w-full ', '');
 
-export function AddOnsManager({ activityId, providerId, canManage }: { activityId: string; providerId: string; canManage: boolean }) {
-  const [rows, setRows] = useState<AddOn[] | null>(null);
+/** A row for an activity not saved yet: what insertPendingAddOns writes once it has an id. */
+export type PendingAddOn = AddOn;
+
+/** Writes a new activity's pending rows. Returns the error message, or null. */
+export async function insertPendingAddOns(activityId: string, providerId: string, rows: PendingAddOn[]): Promise<string | null> {
+  for (const [i, { id: _id, ...r }] of rows.entries()) {
+    const { error } = await db.from('activity_addons').insert({ ...r, activity_id: activityId, provider_id: providerId, sort_order: i }).select('id').single();
+    if (error) return error.message;
+  }
+  return null;
+}
+
+/** The names the quick-start buttons fill in, so a second click swaps one for the other. */
+const QUICK_NAMES = ['Child', 'Adult'];
+
+export function AddOnsManager({ activityId, providerId, canManage, pending, onPendingChange }: {
+  activityId: string | null;
+  providerId: string;
+  canManage: boolean;
+  /** Rows of an activity not saved yet (activityId null). */
+  pending?: PendingAddOn[];
+  onPendingChange?: (rows: PendingAddOn[]) => void;
+}) {
+  const local = !activityId;
+  const [dbRows, setRows] = useState<AddOn[] | null>(null);
+  const rows: AddOn[] | null = local ? (pending ?? []) : dbRows;
   const [adding, setAdding] = useState(false);
   const emptyDraft = { name: '', price: '', max: '', minAge: '', maxAge: '' };
   const [draft, setDraft] = useState(emptyDraft);
@@ -49,6 +77,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
   // Bumped after an add so the list is read again from the database.
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (!activityId) return;
     let cancelled = false;
     db.from('activity_addons')
       .select('id, name, price_cents, max_per_booking, min_age, max_age, active, sort_order')
@@ -70,6 +99,13 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
     const maxAge = draft.maxAge === '' ? null : Math.round(Number(draft.maxAge));
     if ([minAge, maxAge].some((a) => a !== null && (!Number.isFinite(a) || a < 0 || a > 120))) { toast.error('Ages must be between 0 and 120.'); return; }
     if (minAge !== null && maxAge !== null && minAge > maxAge) { toast.error('"From age" can\'t be higher than "to age".'); return; }
+    if (local) {
+      const row: PendingAddOn = { id: `new-${Date.now()}`, name, price_cents: price, max_per_booking: max, min_age: minAge, max_age: maxAge, active: true, sort_order: rows?.length ?? 0 };
+      onPendingChange?.([...(pending ?? []), row]);
+      setDraft(emptyDraft);
+      setAdding(false);
+      return;
+    }
     setBusy(true);
     const { error } = await db
       .from('activity_addons')
@@ -85,12 +121,14 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
   }
 
   async function patch(row: AddOn, fields: Partial<Pick<AddOn, 'name' | 'price_cents' | 'max_per_booking' | 'min_age' | 'max_age' | 'active'>>) {
+    if (local) { onPendingChange?.((pending ?? []).map((r) => (r.id === row.id ? { ...r, ...fields } : r))); return; }
     const { error } = await db.from('activity_addons').update(fields).eq('id', row.id);
     if (error) { toast.error(error.message); return; }
     setRows((rs) => (rs ?? []).map((r) => (r.id === row.id ? { ...r, ...fields } : r)));
   }
 
   async function remove(row: AddOn) {
+    if (local) { onPendingChange?.((pending ?? []).filter((r) => r.id !== row.id)); return; }
     // Purchases keep their own copy of the name and price, so removing an add-on never changes what a parent already paid.
     const { error } = await db.from('activity_addons').delete().eq('id', row.id);
     if (error) { toast.error(error.message); return; }
@@ -99,14 +137,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
   }
 
   return (
-    <div className="space-y-3 pt-2 border-t border-gray-100">
-      <div>
-        <div className="text-sm font-medium text-gray-900">Prices for additional people</div>
-        <div className="text-xs text-gray-500">
-          Set the age restriction for each ticket type.
-        </div>
-      </div>
-
+    <div className="space-y-3">
       {rows === null ? (
         <p className="text-xs text-gray-400">Loading…</p>
       ) : (
@@ -125,7 +156,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
                 <span className="text-sm text-gray-500">+$</span>
                 <NumberInput
                   step="any"
-                  className={`${inputCls} w-20`}
+                  className={`${cellCls} w-20`}
                   defaultValue={dollars(r.price_cents)}
                   disabled={!canManage}
                   aria-label="Add-on price"
@@ -137,9 +168,9 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
                 />
               </div>
               <div className="flex items-center gap-1">
-                <span className="text-xs text-gray-500">Max tickets</span>
+                <span className="whitespace-nowrap text-xs text-gray-500">Max per booking</span>
                 <NumberInput
-                  className={`${inputCls} w-14`}
+                  className={`${cellCls} w-14`}
                   placeholder="any"
                   defaultValue={r.max_per_booking != null ? String(r.max_per_booking) : ''}
                   disabled={!canManage}
@@ -153,7 +184,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
               <div className="flex items-center gap-1">
                 <span className="text-xs text-gray-500">ages</span>
                 <NumberInput
-                  className={`${inputCls} w-14`}
+                  className={`${cellCls} w-14`}
                   placeholder="any"
                   defaultValue={r.min_age != null ? String(r.min_age) : ''}
                   disabled={!canManage}
@@ -167,7 +198,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
                 />
                 <span className="text-xs text-gray-500">to</span>
                 <NumberInput
-                  className={`${inputCls} w-14`}
+                  className={`${cellCls} w-14`}
                   placeholder="any"
                   defaultValue={r.max_age != null ? String(r.max_age) : ''}
                   disabled={!canManage}
@@ -191,7 +222,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
               )}
             </div>
           ))}
-          {rows.length === 0 && !adding && <p className="text-xs text-gray-400">No prices set yet. Add one so parents can add additional people.</p>}
+          {rows.length === 0 && !adding && <p className="text-xs font-medium text-red-600">No prices and age restrictions set yet.</p>}
         </div>
       )}
 
@@ -200,8 +231,8 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
           <div className="space-y-2 rounded-xl border border-pink-200 bg-pink-50/40 p-3">
             <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
               <span>Quick start:</span>
-              <button type="button" className="rounded-full border border-pink-200 bg-white px-2.5 py-1 hover:bg-pink-50" onClick={() => setDraft({ ...draft, name: draft.name || 'Child', minAge: '', maxAge: '12' })}>Child (up to 12)</button>
-              <button type="button" className="rounded-full border border-pink-200 bg-white px-2.5 py-1 hover:bg-pink-50" onClick={() => setDraft({ ...draft, name: draft.name || 'Adult', minAge: '15', maxAge: '' })}>Adult (15 and over)</button>
+              <button type="button" className="rounded-full border border-pink-200 bg-white px-2.5 py-1 hover:bg-pink-50" onClick={() => setDraft({ ...draft, name: !draft.name.trim() || QUICK_NAMES.includes(draft.name.trim()) ? 'Child' : draft.name, minAge: '', maxAge: '12' })}>Child (up to 12)</button>
+              <button type="button" className="rounded-full border border-pink-200 bg-white px-2.5 py-1 hover:bg-pink-50" onClick={() => setDraft({ ...draft, name: !draft.name.trim() || QUICK_NAMES.includes(draft.name.trim()) ? 'Adult' : draft.name, minAge: '15', maxAge: '' })}>Adult (15 and over)</button>
             </div>
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-[7rem] flex-1">
@@ -209,11 +240,11 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
                 <input className={inputCls} placeholder="e.g. Adult" maxLength={60} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
               </div>
               <div className="w-24">
-                <label className="mb-1 block text-xs font-medium text-gray-600">Extra price ($)</label>
+                <label className="mb-1 block text-xs font-medium text-gray-600">Price</label>
                 <NumberInput step="any" className={inputCls} placeholder="12" value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} />
               </div>
-              <div className="w-20">
-                <label className="mb-1 block text-xs font-medium text-gray-600">Most per booking</label>
+              <div className="w-28">
+                <label className="mb-1 block whitespace-nowrap text-xs font-medium text-gray-600">Max per booking</label>
                 <NumberInput className={inputCls} placeholder="any" value={draft.max} onChange={(e) => setDraft({ ...draft, max: e.target.value })} />
               </div>
               <div className="w-20">
@@ -225,7 +256,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
                 <NumberInput className={inputCls} placeholder="any" value={draft.maxAge} onChange={(e) => setDraft({ ...draft, maxAge: e.target.value })} />
               </div>
             </div>
-            <p className="text-xs text-gray-500">Leave blank for no limit.</p>
+            <p className="text-xs text-gray-500">Leave Max per booking and age blank for no limit.</p>
             <div className="flex gap-2">
               <Button type="button" size="sm" disabled={busy} onClick={() => void add()}>{busy ? 'Adding…' : 'Add'}</Button>
               <Button type="button" size="sm" variant="outline" onClick={() => { setAdding(false); setDraft(emptyDraft); }}>Cancel</Button>
@@ -233,7 +264,7 @@ export function AddOnsManager({ activityId, providerId, canManage }: { activityI
           </div>
         ) : (
           <Button type="button" size="sm" variant="outline" onClick={() => setAdding(true)}>
-            <Plus className="mr-1 h-4 w-4" /> Add a price
+            <Plus className="mr-1 h-4 w-4" /> Additional people
           </Button>
         )
       )}

@@ -607,7 +607,10 @@ export function TermPicker({
               <span className="rounded-full bg-[#DDF3EE] px-2 py-0.5 text-[11px] font-black text-[#0F6E56]">{t.sessions}</span>
             </span>
             <span className="mt-1 block text-sm font-semibold text-[#59658d]">{t.range}</span>
-            <span className="mt-2 block text-lg font-black text-[#FA4D8D]">{t.price}</span>
+            <span className="mt-2 block text-lg font-black text-[#FA4D8D]">
+              {t.price}
+              {t.priceNote && <span className="ml-1 text-sm font-semibold text-[#697390]">{t.priceNote}</span>}
+            </span>
           </button>
         ))}
       </div>
@@ -634,6 +637,9 @@ export type OfferingTerm = {
   slots: { label: string; venue?: string | null; tags?: string[] }[];
   /** "$250", or "From $250" when slots are priced differently. */
   price: string;
+  /** Small print under the price: "for 2 sessions a week", "early price until 5 Dec". Kept out of
+   *  `price` so a long one can't squeeze the card (issues sheet 3 Dec, row 64). */
+  priceNote?: string;
 };
 
 export type OfferingOneOff = { kind: 'trial' | 'single'; price: string; note: string };
@@ -694,7 +700,10 @@ export function EnrolmentOptions({
                   <span className="block font-black text-[#34406f]">{t.name}</span>
                   <span className="text-sm font-semibold text-[#59658d]">Enrol once for the whole term · {t.sessions}</span>
                 </div>
-                <span className="shrink-0 text-lg font-black text-[#FA4D8D]">{t.price}</span>
+                <span className="max-w-[8rem] shrink-0 text-right">
+                  <span className="block text-lg font-black text-[#FA4D8D]">{t.price}</span>
+                  {t.priceNote && <span className="block text-xs font-semibold leading-snug text-[#697390]">{t.priceNote}</span>}
+                </span>
               </div>
             ))}
           </div>
@@ -744,7 +753,8 @@ export function offeringFor(view: TermView, key: string): OfferingTerm {
       sessions: `${perFamily} sessions`,
       range: everyDate.length > 0 ? `${sgDay(everyDate[0])} to ${sgDay(everyDate[everyDate.length - 1])}` : '',
       slots: view.groups.map((g) => ({ label: `Choose 1 of ${view.slots.filter((s) => s.groupId === g.id).length} · ${g.name || 'Unnamed group'}`, venue: null })),
-      price: `${money2(view.slots[0]?.price ?? 0)} for ${view.groups.length} sessions a week`,
+      price: money2(view.slots[0]?.price ?? 0),
+      priceNote: `for ${view.groups.length} sessions a week`,
     };
   }
   const counts = view.slots.map((s) => s.dates.length);

@@ -46,6 +46,8 @@ export type MyTermOutcome = {
   creditExpires: string | null;
   /** Make-up tokens spent on the term, back in the family's balance (00285). */
   makeUpCents: number;
+  /** The credit went to the family's make-up balance (00286), not a term-only credit. */
+  creditAsMakeUp?: boolean;
 };
 
 type WithdrawalRow = {
@@ -58,6 +60,9 @@ type WithdrawalRow = {
   /** 00285; missing on a database without it. */
   make_up_cents?: number;
   term_credits: { expires_at: string } | null;
+  /** 00286: a 'credit' withdrawal's make-up credit lot. */
+  make_up_token_id?: string | null;
+  make_up_tokens?: { expires_at: string | null } | null;
 };
 
 /** A place on a full term group's waitlist (00260), from my_term_waitlist(). */
@@ -111,7 +116,8 @@ function outcomeOf(ids: string[], byEnrolment: Map<string, WithdrawalRow>): MyTe
   if (rows.length === 0) return null;
   const order: MyTermOutcome["status"][] = ["refund_due", "refund_done", "credit_issued", "no_refund", "nothing_paid"];
   const status = order.find((s) => rows.some((r) => r.status === s)) ?? rows[0].status;
-  const expires = rows.map((r) => r.term_credits?.expires_at).filter((e): e is string => !!e).sort()[0] ?? null;
+  const expires = rows.map((r) => r.make_up_tokens?.expires_at ?? r.term_credits?.expires_at).filter((e): e is string => !!e).sort()[0] ?? null;
+  const asMakeUp = rows.some((r) => !!r.make_up_token_id);
   const allDone = rows.every((r) => r.refund_cents != null);
   return {
     status,
@@ -121,6 +127,7 @@ function outcomeOf(ids: string[], byEnrolment: Map<string, WithdrawalRow>): MyTe
     creditCents: rows.reduce((n, r) => n + r.credit_cents, 0),
     creditExpires: expires,
     makeUpCents: rows.reduce((n, r) => n + (r.make_up_cents ?? 0), 0),
+    creditAsMakeUp: asMakeUp,
   };
 }
 
@@ -138,6 +145,8 @@ function outcomeMain(o: MyTermOutcome): string {
       return `Refunded ${money(o.refundCents ?? 0)} to your original payment method (${money(o.paidCents)} paid, less ${money(o.feeCents ?? 0)} processing fee).`;
     case "credit_issued":
       if (o.creditCents === 0) return "";
+      // 00286: newer credit withdrawals are make-up credit, for any of the provider's activities.
+      if (o.creditAsMakeUp) return `${money(o.creditCents)} credit added to your make-up balance with this provider${o.creditExpires ? `, valid until ${sgDay(o.creditExpires)}` : ""}. You can spend it on any of their activities.`;
       return `${money(o.creditCents)} credit added for another term with this provider${o.creditExpires ? `, valid until ${sgDay(o.creditExpires)}` : ""}. You can use it when you enrol.`;
     case "no_refund":
       return "This term was non-refundable, so nothing was returned.";
@@ -163,8 +172,12 @@ export function useMyTerms(userId: string | null | undefined, enabled: boolean) 
       // Older databases have no such table yet: the error just leaves this empty.
       termsDb
         .from("term_withdrawals")
-        .select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, make_up_cents, term_credits(expires_at)")
+        .select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, make_up_cents, make_up_token_id, term_credits(expires_at), make_up_tokens(expires_at)")
         .eq("user_id", userId)
+        // A database without 00286 has no make_up_token_id: read without it.
+        .then((r) => r.error
+          ? termsDb.from("term_withdrawals").select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, make_up_cents, term_credits(expires_at)").eq("user_id", userId)
+          : r)
         // A database without 00285 has no make_up_cents: read the rest.
         .then((r) => r.error
           ? termsDb.from("term_withdrawals").select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, term_credits(expires_at)").eq("user_id", userId)
