@@ -824,10 +824,14 @@ export default function BookingPage() {
     // multi-class pack (one credit = one session) doesn't map onto them, so
     // the "Select package" step is hidden and payment stays "single".
     if (packagesNotOffered) { if (payWith !== "single") setPayWith("single"); return; }
+    // On a term a pack credit pays only in "Use a package" mode (chooseMode and the effect further
+    // down pick it there). Picking it for the whole term, a trial or a single session, none of which
+    // spend it, hid the make-up token box and labelled the button "Confirm with a package credit".
+    if (termEligible && bookMode !== "package") { if (payWith === "credit") setPayWith("single"); return; }
     if (packageCredit && payWith === "single") setPayWith("credit");
     else if (!packageCredit && payWith === "credit") setPayWith("single");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [packageCredit?.id, packagesNotOffered]);
+  }, [packageCredit?.id, packagesNotOffered, termEligible, bookMode]);
 
   const times = dateKey ? byDate[dateKey] ?? [] : [];
   const selected = sessions.find((s) => s.id === sessionId) ?? null;
@@ -2039,6 +2043,9 @@ export default function BookingPage() {
   // or a free waitlist place.
   const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termOneOffFull && !termSlotFull && !monthlyBilled;
   const vendorCredit = creditApplicable && activity?.provider_id ? credit.byProvider[activity.provider_id] ?? null : null;
+  // Tokens the parent has with this vendor while a pack credit is picked: they are not used (see the note
+  // beside the booking button).
+  const packedTokens = payWith === "credit" && activity?.provider_id ? credit.byProvider[activity.provider_id] ?? null : null;
   // A whole term: credit from an earlier withdrawal (00274) pays first, as the server applies it, and
   // make-up tokens pay what it leaves.
   const termTotalCents = termMode && termTotal != null ? Math.round(termTotal * 100) : 0;
@@ -2741,7 +2748,9 @@ export default function BookingPage() {
                         books a real seat, so the same slot + terms gating the
                         main CTA already enforces for a single-class booking
                         must apply here too — see checkout()/buyPack(). */}
-                    {!termMode && !packagesNotOffered && packagesOpen && (!termEligible || (termOffer.packages && bookMode === "package")) && (
+                    {/* Only when there is a pack to buy here or pack credits of the parent's own: with
+                        neither, "Select package" offered nothing but "Single session". */}
+                    {!termMode && !packagesNotOffered && packagesOpen && (packs.length > 0 || purchases.length > 0) && (!termEligible || (termOffer.packages && bookMode === "package")) && (
                       <section>
                         <h3 className="mb-2 text-xl font-black">Select package</h3>
                         <p className="mb-4 text-sm font-semibold text-[#59658d]">Pay for this session on its own, or use a multi-session pack.</p>
@@ -2892,6 +2901,17 @@ export default function BookingPage() {
               </div>
             )}
           </div>
+          {/* A pack credit and make-up tokens never pay for the same session: with a pack credit picked
+              the token box goes, so say why, and how to use the tokens instead. */}
+          {payWith === "credit" && !monthlyBilled && packedTokens && packedTokens.cents > 0 && (
+            <p className="mb-3 flex items-start gap-2 rounded-[10px] bg-[#FEF2D7] px-4 py-3 text-sm font-bold text-[#7a5a00]">
+              <Icon name="gift" className="mt-0.5 h-4 w-4 flex-shrink-0" />
+              <span>
+                You're booking with a package credit, so your {dollars(packedTokens.cents)} of make-up tokens with {packedTokens.name} stays in your balance. Only one of them pays for a session.
+                {!(termEligible && bookMode === "package") ? " Choose “Single session” above to pay with tokens instead." : ""}
+              </span>
+            </p>
+          )}
           {vendorCredit && baseCents > 0 && (
             <label className="mb-3 flex cursor-pointer items-start gap-3 rounded-[10px] bg-[#FEF2D7] px-4 py-3 text-sm font-bold text-[#7a5a00]">
               <input type="checkbox" className="mt-0.5 h-5 w-5 flex-shrink-0 accent-[#FA4D8D]" checked={spendMakeUp} onChange={(e) => setSpendMakeUp(e.target.checked)} />

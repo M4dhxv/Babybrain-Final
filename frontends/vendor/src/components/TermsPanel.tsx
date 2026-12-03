@@ -585,19 +585,25 @@ function TermForm({
   const setSlot = (id: string, patch: Partial<TermSlot>) =>
     setT((x) => normalizeTerm({ ...x, slots: x.slots.map((s) => (s.id === id ? { ...s, ...patch } : s)) }));
 
-  // The provider's own active packages — shown so the vendor can see what
-  // "open to packages" means in practice. Read-only.
+  // The provider's own packages on sale now — shown so the vendor can see what
+  // "open to packages" means in practice. Read-only. Same sale rule as the
+  // parent app's isPackOnSale (an expired or not-yet-on-sale pack is left out).
   const { data: packs } = useProviderQuery<Pack[]>(
     provider ? `term-packs:${provider.id}` : null,
     async () => {
       const { data, error: e } = await supabase
         .from('packages')
-        .select('id, name, credits, price_cents, activity_ids')
+        .select('id, name, credits, price_cents, activity_ids, starts_at, available_until, expiry_date')
         .eq('provider_id', provider!.id)
         .eq('active', true)
         .order('credits');
       if (e) throw e;
-      return (data ?? []) as Pack[];
+      const now = Date.now();
+      return ((data ?? []) as Array<Pack & { starts_at: string | null; available_until: string | null; expiry_date: string | null }>)
+        .filter((p) =>
+          !(p.starts_at && new Date(p.starts_at).getTime() > now) &&
+          !(p.available_until && new Date(p.available_until).getTime() <= now) &&
+          !(p.expiry_date && new Date(`${p.expiry_date}T23:59:59+08:00`).getTime() <= now));
     },
   );
 

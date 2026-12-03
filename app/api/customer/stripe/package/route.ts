@@ -72,7 +72,7 @@ export async function POST(request: Request) {
     .eq('id', packageId)
     .maybeSingle();
   if (!pkg || !pkg.active) {
-    return NextResponse.json({ error: 'Package not available' }, { status: 404 });
+    return NextResponse.json({ error: 'This pack is no longer on sale.' }, { status: 404 });
   }
   // Vendor-scheduled pack: not yet on sale, or past its fixed expiry date
   // (00134/00132) — the browse UI already hides these, this is the
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Package not available yet' }, { status: 404 });
   }
   if (pkg.expiry_date && new Date(`${pkg.expiry_date}T23:59:59+08:00`) <= now) {
-    return NextResponse.json({ error: 'Package not available' }, { status: 404 });
+    return NextResponse.json({ error: 'This pack has expired, so it is no longer on sale.' }, { status: 404 });
   }
   // A pack that can't cover the whole party shouldn't be paid for at all —
   // the booking-page UI already blocks this before calling here, this is the

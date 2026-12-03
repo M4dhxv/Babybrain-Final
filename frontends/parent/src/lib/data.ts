@@ -19,17 +19,19 @@ import {
 } from "./database.types";
 
 /** Whether a vendor's package (credit pack) is currently on sale — has
- *  passed its scheduled `starts_at` ("Available from", if any) and hasn't
- *  reached its `available_until` ("Available until", if any). This is only
- *  about the sale window; expiry_date/validity_days are a separate,
- *  per-purchase concern (how long a parent's own credits stay valid once
- *  bought) and don't affect whether the pack is still listed. Mirrors the
- *  vendor portal's packStatus in PackagesPage.tsx; both must be kept in step
- *  with each other. */
-export function isPackOnSale(p: { starts_at: string | null; available_until: string | null }) {
+ *  passed its scheduled `starts_at` ("Available from", if any), hasn't
+ *  reached its `available_until` ("Available until", if any), and its fixed
+ *  `expiry_date` (credits valid until that day, if set) hasn't passed: a pack
+ *  whose credits would already be expired can't be bought, and the purchase
+ *  route (/api/customer/stripe/package) refuses it at the end of that day,
+ *  Singapore time. Listing one anyway ended in "Package not available" at
+ *  checkout. `validity_days` (counted from each purchase) never stops a sale.
+ *  Mirrors the vendor portal's packStatus in PackagesPage.tsx; keep in step. */
+export function isPackOnSale(p: { starts_at: string | null; available_until: string | null; expiry_date?: string | null }) {
   const now = new Date();
   if (p.starts_at && new Date(p.starts_at) > now) return false;
   if (p.available_until && new Date(p.available_until) <= now) return false;
+  if (p.expiry_date && new Date(`${p.expiry_date}T23:59:59+08:00`) <= now) return false;
   return true;
 }
 
