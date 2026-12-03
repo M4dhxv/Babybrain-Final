@@ -182,6 +182,9 @@ export default function PackagesPage() {
     const now = new Date();
     if (p.starts_at && new Date(p.starts_at) > now) return 'upcoming';
     if (p.available_until && new Date(p.available_until) <= now) return 'expired';
+    // Credits valid until a fixed date that has passed: parents can no longer buy it (the purchase
+    // route refuses it at the end of that day, Singapore time).
+    if (p.expiry_date && new Date(`${p.expiry_date}T23:59:59+08:00`) <= now) return 'expired';
     return 'active';
   };
   const packStatusBadge = (s: ReturnType<typeof packStatus>) => cn(

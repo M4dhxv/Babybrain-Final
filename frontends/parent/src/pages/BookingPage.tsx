@@ -1913,7 +1913,9 @@ export default function BookingPage() {
                         books a real seat, so the same slot + terms gating the
                         main CTA already enforces for a single-class booking
                         must apply here too — see checkout()/buyPack(). */}
-                    {!redeemToken && !packagesNotOffered && (
+                    {/* Only when there is a pack to buy here or pack credits of the parent's own: with
+                        neither, "Select package" offered nothing but "Single session". */}
+                    {!redeemToken && !packagesNotOffered && (packs.length > 0 || purchases.length > 0) && (
                       <section>
                         <h3 className="mb-2 text-xl font-black">5. Select package</h3>
                         <p className="mb-4 text-sm font-semibold text-[#59658d]">Pay for this session on its own, or use a multi-session pack.</p>

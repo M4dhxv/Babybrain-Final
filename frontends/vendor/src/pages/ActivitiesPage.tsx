@@ -701,12 +701,12 @@ export default function ActivitiesPage() {
       });
     supabase
       .from('packages')
-      .select('id, name, credits, price_cents, activity_ids, starts_at, available_until')
+      .select('id, name, credits, price_cents, activity_ids, starts_at, available_until, expiry_date')
       .eq('provider_id', provider.id)
       .eq('active', true)
       .then(({ data }) => {
         if (stale) return;
-        const rows = ((data ?? []) as unknown as Array<PreviewPackage & { activity_ids: string[] | null; starts_at: string | null; available_until: string | null }>)
+        const rows = ((data ?? []) as unknown as Array<PreviewPackage & { activity_ids: string[] | null; starts_at: string | null; available_until: string | null; expiry_date: string | null }>)
           // Same sale-window rule as the parent app's isPackOnSale: a pack
           // that hasn't reached "Available from" (or is past "Available
           // until") isn't shown to parents, so the preview must hide it too.
@@ -714,6 +714,7 @@ export default function ActivitiesPage() {
             const now = Date.now();
             if (p.starts_at && new Date(p.starts_at).getTime() > now) return false;
             if (p.available_until && new Date(p.available_until).getTime() <= now) return false;
+            if (p.expiry_date && new Date(`${p.expiry_date}T23:59:59+08:00`).getTime() <= now) return false;
             return true;
           });
         // Packs are for classes only — the parent app hides them on a Wix
