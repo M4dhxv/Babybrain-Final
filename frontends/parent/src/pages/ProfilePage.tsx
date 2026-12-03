@@ -45,7 +45,7 @@ import { apiGet, apiPost } from "../lib/api";
 import { CHAT_TYPES_FILTER } from "../lib/notifications";
 import { cleanRpcErrorMessage } from "../lib/errors";
 import { MonthlyPanel } from "../components/MonthlyPanel";
-import { useMonthly } from "../lib/monthly";
+import { useMonthly, monthlyBillingLive } from "../lib/monthly";
 import { goTo, getParam, scrollHighlightIntoView } from "../lib/nav";
 import { isMultiDay, sgDateTime, sgDay, sgDayRange } from "../lib/schedule";
 import { SessionSchedule } from "../components/SessionSchedule";
@@ -1635,9 +1635,11 @@ export default function ProfilePage() {
   const [billingBusy, setBillingBusy] = useState(false);
   const tab = getParam("tab") || "overview";
   // Monthly billing (00268): the tab only appears for a parent with a monthly class (or arriving from its link).
-  const monthly = useMonthly(session?.user?.id);
-  const hasMonthly = !!monthly.data && monthly.data.enrolments.length > 0;
-  const profileTabs: [string, string, string, boolean][] = hasMonthly || tab === "monthly"
+  // Not launched on production (monthlyBillingLive), so there it neither loads nor shows.
+  const monthlyLive = monthlyBillingLive();
+  const monthly = useMonthly(monthlyLive ? session?.user?.id : undefined);
+  const hasMonthly = monthlyLive && !!monthly.data && monthly.data.enrolments.length > 0;
+  const profileTabs: [string, string, string, boolean][] = hasMonthly || (monthlyLive && tab === "monthly")
     ? [...PROFILE_TABS.slice(0, 3), ["monthly", "Monthly billing", "calendar", false], ...PROFILE_TABS.slice(3)]
     : PROFILE_TABS;
   /* Unread badge on the Messages tab (QA 04/09). Free parents can read their
@@ -2976,7 +2978,7 @@ export default function ProfilePage() {
               this they only saw the Plus lock and couldn't tell the purchase
               worked (guide review 28 Sep). The credits do show on the
               provider's booking page for Free parents too. */}
-          {tab === "monthly" && (
+          {monthlyLive && tab === "monthly" && (
             monthly.data ? (
               <MonthlyPanel data={monthly.data} reload={monthly.reload} />
             ) : monthly.error ? (

@@ -22,7 +22,7 @@ import { clearBookingDraft, readBookingDraft, saveBookingDraft } from "../lib/bo
 import { cleanRpcErrorMessage } from "../lib/errors";
 import { goTo, getParam, routePath, rememberLoginNext, clearLoginNext } from "../lib/nav";
 import { sgDateTime, sgDay, sgTime, sgDayRange, courseStrands, bookingOpen } from "../lib/schedule";
-import { enrolMonthly, useActivityMonthly, MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS, lastPayDay } from "../lib/monthly";
+import { enrolMonthly, useActivityMonthly, monthlyBillingLive, MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS, lastPayDay } from "../lib/monthly";
 import { useActivityDetail, isPackOnSale, packExpiryText, isPackBestValue } from "../lib/data";
 import { formatChildAge, formatAgeRange, ageInMonths } from "../lib/database.types";
 import type { ActivitySession, ProviderPolicy } from "../lib/database.types";
@@ -319,7 +319,7 @@ export default function BookingPage() {
   // It is a choice (00271): the vendor OFFERS monthly billing and the parent either pays per booking as
   // usual (the default, packs and make-up tokens included) or enrols and is invoiced on the 1st. A parent
   // who is already enrolled books monthly.
-  const monthlyOffered = !!activity?.monthly_billing_enabled && !isEvent && !isCourse && !isAppointment;
+  const monthlyOffered = monthlyBillingLive() && !!activity?.monthly_billing_enabled && !isEvent && !isCourse && !isAppointment;
   const monthly = useActivityMonthly(auth?.user?.id, activity?.id, monthlyOffered);
   const [monthlyChoice, setMonthlyChoice] = useState<"now" | "monthly">("now");
   const monthlyBilled = monthlyOffered && (!!monthly.enrolment || monthlyChoice === "monthly");

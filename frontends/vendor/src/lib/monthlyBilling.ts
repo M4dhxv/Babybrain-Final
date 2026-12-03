@@ -10,9 +10,10 @@ import { useAuth } from '@/auth/AuthProvider';
  * enrol once, book any number of sessions, and are invoiced on the 1st for the month just ended,
  * due by the end of the 5th. See the migration header for the rules.
  *
- * Gated like terms: the switch and the Monthly billing page only show when the preview flag is on
- * (dev build, a build pointed at the test database, or `?monthly=preview` once, which is
- * remembered), so a push to main cannot expose half a feature to vendors.
+ * Not launched: the switch, the sidebar link and the Monthly billing page only exist in a dev
+ * build or a build pointed at the test database. On production there is no way in, not even
+ * with a URL flag (the old `?monthly=preview` opt-in was removed on 2026-12-03). To launch,
+ * change monthlyPreviewEnabled() and the parent app's monthlyBillingLive() together.
  */
 
 const FLAG_KEY = 'bb_monthly_preview';
@@ -26,13 +27,15 @@ const TEST_SUPABASE_REF = 'imlfhepnucytyajxpoum';
 export function monthlyPreviewEnabled(): boolean {
   try {
     if (import.meta.env.DEV) return true;
+    const testBuild = String(import.meta.env.VITE_SUPABASE_URL ?? '').includes(TEST_SUPABASE_REF);
+    // Production: always off, whatever the URL or localStorage says.
+    if (!testBuild) return false;
+    // Test site: on by default; `?monthly=off` hides it on this device (`?monthly=preview` undoes that).
     const inHash = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('monthly');
     const p = new URLSearchParams(window.location.search).get('monthly') ?? inHash;
     if (p === 'preview') window.localStorage.setItem(FLAG_KEY, '1');
     if (p === 'off') window.localStorage.setItem(FLAG_KEY, '0');
-    const stored = window.localStorage.getItem(FLAG_KEY);
-    const testBuild = String(import.meta.env.VITE_SUPABASE_URL ?? '').includes(TEST_SUPABASE_REF);
-    return stored === '1' || (testBuild && stored !== '0');
+    return window.localStorage.getItem(FLAG_KEY) !== '0';
   } catch {
     return false;
   }

@@ -11,12 +11,26 @@ import { apiPost } from "./api";
  * end of the 5th. Until an overdue invoice is paid they can't book more sessions in that
  * activity. Leaving takes 14 days' notice; sessions booked past that date are released.
  *
- * Nothing here is shown unless an activity has monthly_billing_enabled, and a vendor can only
- * switch that on where the vendor preview flag is on, so the parent app is dormant until then.
+ * Nothing here is shown unless monthlyBillingLive() (dev or the test site) and the activity has
+ * monthly_billing_enabled, so on production the parent app is dormant.
  */
 
 // The new tables and functions are newer than the generated Database types.
 const db = supabase as unknown as SupabaseClient;
+
+// The babybrain-test Supabase project.
+const TEST_SUPABASE_REF = "imlfhepnucytyajxpoum";
+
+/**
+ * Monthly billing is not launched. On production this is false, so parents never see the offer,
+ * the "pay monthly" choice, the Profile tab or the booked note, even if an activity has
+ * monthly_billing_enabled set. Dev builds and the test site keep it. Launch together with the
+ * vendor portal's monthlyPreviewEnabled().
+ */
+export function monthlyBillingLive(): boolean {
+  if (import.meta.env.DEV) return true;
+  return String(import.meta.env.VITE_SUPABASE_URL ?? "").includes(TEST_SUPABASE_REF);
+}
 
 export const MONTHLY_NOTICE_DAYS = 14;
 export const MONTHLY_DUE_DAY = 5;

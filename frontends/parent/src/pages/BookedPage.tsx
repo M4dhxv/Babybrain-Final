@@ -7,6 +7,7 @@ import AddToCalendar from "../components/AddToCalendar";
 import SubscribeCalendar from "../components/SubscribeCalendar";
 import { useAuth } from "../auth/AuthProvider";
 import { usePlan } from "../lib/data";
+import { monthlyBillingLive } from "../lib/monthly";
 import { resolveActivityImage, FALLBACK_LOGO_URL } from "../lib/activityMedia";
 import { wixThumbUrl } from "../components/ui";
 import { canShare, mapsUrl, share } from "../lib/share";
@@ -34,7 +35,7 @@ export default function BookedPage() {
   const linkProviderName = getParam("pname") || "";
   const waitlisted = status === "waitlisted";
   // Booked on a class that is billed monthly: nothing was charged now (00268).
-  const monthlyBooked = getParam("monthly") === "1";
+  const monthlyBooked = monthlyBillingLive() && getParam("monthly") === "1";
   // A party that straddled the session's capacity (00104): the seats that fit
   // are confirmed/paid, this many are still on the waitlist.
   const wlLeft = Number(getParam("wl") || 0);

@@ -15,7 +15,19 @@ import { computeSplit, getTerms } from '@/lib/commercials';
  * /api/stripe/reconcile does the same when the parent returns.
  * Body: { invoice_id: string }
  */
+// The babybrain-test Supabase project. Monthly billing is not launched: only local dev and the
+// test site may take a monthly invoice payment. Launch together with the parent and vendor apps.
+const TEST_SUPABASE_REF = 'imlfhepnucytyajxpoum';
+
+function monthlyBillingLive(): boolean {
+  if (process.env.NODE_ENV !== 'production') return true;
+  return String(process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').includes(TEST_SUPABASE_REF);
+}
+
 export async function POST(request: Request) {
+  if (!monthlyBillingLive()) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
   const body = (await request.json().catch(() => ({}))) as { invoice_id?: string };
   if (!body.invoice_id) {
     return NextResponse.json({ error: 'invoice_id required' }, { status: 400 });

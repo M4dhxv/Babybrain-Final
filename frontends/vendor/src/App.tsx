@@ -8,6 +8,7 @@ import PortalLayout from './layouts/PortalLayout';
 import { FullPageLoader } from '@/components/ui/rainbow-loader';
 import { RouteErrorBoundary } from '@/components/RouteErrorBoundary';
 import { lazyRoute } from '@/lib/lazyRoute';
+import { monthlyPreviewEnabled } from '@/lib/monthlyBilling';
 import { Toaster } from '@/components/ui/sonner';
 
 // Every page is its own chunk, fetched when its route is first visited, so a
@@ -137,7 +138,8 @@ function App() {
                 <Route path="/bookings" element={<BookingsPage />} />
                 <Route path="/packages" element={<PackagesPage />} />
                 <Route path="/make-up-tokens" element={<MakeUpTokensPage />} />
-                <Route path="/monthly-billing" element={<MonthlyBillingPage />} />
+                {/* Monthly billing is not launched: production sends the old link to the dashboard. */}
+                <Route path="/monthly-billing" element={monthlyPreviewEnabled() ? <MonthlyBillingPage /> : <Navigate to="/dashboard" replace />} />
                 <Route path="/messages" element={<MessagesPage />} />
                 <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/insights" element={<InsightsPage />} />
