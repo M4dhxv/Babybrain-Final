@@ -10,7 +10,7 @@
  *   - pure pixel functions that work on a Uint8ClampedArray of RGBA (testable in Node);
  *   - thin canvas glue that orients, crops, resizes and encodes.
  *
- * The background remover is a port of `colourToAlpha` in scripts/trim-logo-whitespace.mjs
+ * The background remover is a port of `colourToAlpha` in scripts/data/trim-logo-whitespace.mjs
  * (GIMP-style "colour to alpha"): per pixel the smallest alpha that lets the colour
  * composite back to the original over the background colour B, so anti-aliased edges
  * keep their look and there is no white halo. It only makes sense for artwork on a flat

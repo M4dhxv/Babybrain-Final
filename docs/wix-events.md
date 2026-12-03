@@ -85,15 +85,15 @@ Tax added at checkout, donation / pay-what-you-want tickets, seating plans, memb
 ## Shipping this
 
 1. Apply migrations **00218, 00219, 00221** (`supabase db push` applies every pending migration — check what else is pending).
-2. `node scripts/preship-wix-events.mjs` must say READY.
+2. `node scripts/validate/preship-wix-events.mjs` must say READY.
 3. Push. The first job run folds each vendor's per-date event activities into series activities and exposes **all** dates
    of an imported series once the series activity is published.
 4. Make one real test booking and one test cancellation on a vendor's test event.
 
 ## Tests
 
-- `npx tsx scripts/validate-wix-events-logic.mts` — pure decisions (eligibility, forms, series planning, earnings split).
-- `npx tsx scripts/validate-wix-events-flow.mts` — runs the real fulfilment / reconcile code against an in-memory
+- `npx tsx scripts/validate/validate-wix-events-logic.mts` — pure decisions (eligibility, forms, series planning, earnings split).
+- `npx tsx scripts/validate/validate-wix-events-flow.mts` — runs the real fulfilment / reconcile code against an in-memory
   database and a fake Wix: races, refusal, retry, adoption, series folding, cancellation, check-in, RSVP.
 
 ## Keep in step

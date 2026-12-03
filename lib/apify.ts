@@ -1,7 +1,7 @@
 /**
  * Minimal Apify API client used by the vendor directory refresh
  * ({@link file://lib/vendor-refresh.ts}). Uses the same actor as the offline
- * bulk-import script (scripts/crawl-vendors.mjs) so behaviour stays
+ * bulk-import script (scripts/data/crawl-vendors.mjs) so behaviour stays
  * consistent: `apify~website-content-crawler` with the fast cheerio engine.
  *
  * The token comes from `APIFY_API_TOKEN`. Every helper is failure-tolerant —

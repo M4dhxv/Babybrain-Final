@@ -101,7 +101,7 @@ New tables: `providers`, `provider_members`, `provider_locations`, `attendance`,
 | [00007_vendor_rls.sql](../supabase/migrations/00007_vendor_rls.sql) | role helper functions + RLS on all vendor surfaces |
 | [00008_vendor_functions.sql](../supabase/migrations/00008_vendor_functions.sql) | provider/booking triggers, waitlist promotion, review RPC, analytics RPCs |
 
-Applied to the hosted DB; **[scripts/validate-vendor.mjs](../scripts/validate-vendor.mjs) → 22/22 pass** (staff-role RLS, capacity→waitlist, auto-promote, attendance, review RPC, analytics, cross-vendor isolation).
+Applied to the hosted DB; **[scripts/validate/validate-vendor.mjs](../scripts/validate/validate-vendor.mjs) → 22/22 pass** (staff-role RLS, capacity→waitlist, auto-promote, attendance, review RPC, analytics, cross-vendor isolation).
 
 ---
 

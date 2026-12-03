@@ -78,7 +78,7 @@ export async function POST(request: Request) {
   // change the vendor has to confirm on Stripe's own screen, not ours — see
   // the file doc comment. `subscription_cancel` deep-links straight into the
   // portal's cancellation flow (with the reason-collection screen already
-  // configured, see scripts/setup-stripe-portal.mjs) for the subscription
+  // configured, see scripts/stripe/setup-stripe-portal.mjs) for the subscription
   // that actually holds the plan slot; the DB row is left alone here and
   // updated only once the webhook confirms the cancellation actually happened
   // — a vendor who opens the flow and backs out must not be recorded as free.
@@ -200,7 +200,7 @@ export async function POST(request: Request) {
     // downgrade credits it back; `subscription_update_confirm` states that on
     // Stripe's page and requires the vendor to actually confirm it there.
     // The portal configuration already lists Growth and Pro as switchable
-    // products (scripts/setup-stripe-portal.mjs); nothing here writes to
+    // products (scripts/stripe/setup-stripe-portal.mjs); nothing here writes to
     // `subscriptions` — the webhook does that once Stripe reports the change.
     const configurationId = (await stripeConfig(admin, ['stripe_portal_configuration_id']))
       .stripe_portal_configuration_id;

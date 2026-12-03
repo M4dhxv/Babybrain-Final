@@ -26,7 +26,7 @@ import type { SortOption } from "./database.types";
  * session dates and times, ordering). Everything on the right is a plain
  * property of a row, filtered here with the SAME rules as matching_activities
  * (see `passes`); filtering an ordered list keeps its order, so the result is
- * identical to asking the database. scripts/explore-parity.mjs proves it
+ * identical to asking the database. scripts/validate/explore-parity.mjs proves it
  * against the live catalogue.
  *
  * Why this is more reliable than before:

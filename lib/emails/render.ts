@@ -223,7 +223,7 @@ const T: Record<string, Template> = {
     wrap({ ...ctx, footer: 'auth' }, 'Confirm your email 👶🧠',
       p(greet(ctx.recipientName)) +
       // Same order as the Supabase-rendered template in
-      // scripts/brand-supabase-auth-emails.mjs: the code first, the link as backup.
+      // scripts/accounts/brand-supabase-auth-emails.mjs: the code first, the link as backup.
       (str(d, 'token')
         ? p('Welcome to BabyBrain! Just one step to go. Enter this code in BabyBrain to confirm your email and your profile is ready:') +
           `<p style="margin:0 0 20px;font-size:30px;font-weight:700;letter-spacing:5px;color:#4a4a4a">${esc(str(d, 'token') as string)}</p>` +
@@ -721,7 +721,7 @@ const T: Record<string, Template> = {
         : cta(str(d, 'sign_in_url') ?? ctx.appUrl, 'Sign in to the vendor portal')) +
       sign),
 
-  // Sent by scripts/prepare-vendor-handover.mjs --send-reset when an account we
+  // Sent by scripts/accounts/prepare-vendor-handover.mjs --send-reset when an account we
   // built is handed to its real owner. `set_password_url` is a token_hash link
   // spent only on the owner's Continue press, so mail scanners can't burn it.
   provider_account_handover: (d, ctx) =>

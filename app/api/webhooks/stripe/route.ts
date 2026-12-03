@@ -341,7 +341,7 @@ export async function POST(request: Request) {
       // webhook delivery failure, an endpoint outage). The Wix reservation
       // for a Wix-linked booking releases itself, nothing to do there.
       // (Needs 'checkout.session.expired' enabled on the endpoint — see
-      // scripts/setup-stripe-webhooks.mjs.)
+      // scripts/stripe/setup-stripe-webhooks.mjs.)
       const expired = event.data.object as Stripe.Checkout.Session;
       if (expired.metadata?.kind === 'wix_event_ticket' && expired.metadata?.order_id) {
         await admin

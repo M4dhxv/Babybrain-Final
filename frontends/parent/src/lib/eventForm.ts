@@ -1,5 +1,5 @@
 /**
- * Pure helpers for the Wix event questions on the booking page. No imports, so scripts/validate-wix-events-logic.mts
+ * Pure helpers for the Wix event questions on the booking page. No imports, so scripts/validate/validate-wix-events-logic.mts
  * can run them without a browser.
  */
 export type FormAnswers = Record<string, string | string[]>;

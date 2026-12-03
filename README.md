@@ -2,11 +2,35 @@
 
 A marketplace connecting parents with children's activities and classes in Singapore. Two Vite single-page apps (a parent app and a vendor portal) share a single Next.js backend (API routes + webhooks) on top of Supabase, with GetStream for chat and Stripe for payments.
 
-- `app/` — Next.js API routes, webhooks, and middleware
+- `app/` — Next.js API routes, webhooks, admin pages and middleware (`components/`, `assets/`, `types/` at the root belong to it)
 - `frontends/parent/` — parent-facing Vite SPA (served at `/app/`)
 - `frontends/vendor/` — vendor portal Vite SPA (served at `/vendor/`)
-- `lib/`, `supabase/` — shared server helpers and database migrations
-- `docs/` — architecture notes
+- `lib/` — shared server helpers
+- `supabase/migrations/` — the one record of every schema change, applied as-is to both test and production; `supabase/tests/` holds their tests; `supabase/functions/` edge functions
+- `public/` — static files served by Next
+- `docs/` — architecture notes and runbooks
+- `scripts/` — command-line tools (see below)
+
+### `scripts/` layout
+
+| Folder | What lives there |
+| --- | --- |
+| `scripts/` (top) | Everyday checks: `smoke.mjs`, `ships-today.mjs`, `check-*.mjs`, `apply-migration.mjs`, the build helper `sync-frontend-supabase-env.mjs`; `lib/` holds shared helpers |
+| `scripts/validate/` | `validate-*` suites, `preship-*`, parity and flow tests |
+| `scripts/stripe/` | Stripe setup, mode bootstrap, subscription dedupe |
+| `scripts/accounts/` | Provisioning accounts and demo vendors, seeding, vendor handover, auth-email branding |
+| `scripts/data/` | Vendor crawl/import/enrich, geocoding, listing cleanup, image and logo processing |
+| `scripts/wix/` | Wix sandbox/demo vendor tools |
+| `scripts/one-off/` | Run-once backfills and audits, kept for the record |
+
+Run them from the repo root (`node scripts/validate/validate.mjs`); most read `.env.local` from there.
+
+### Where things go
+
+- **Schema changes**: a numbered file in `supabase/migrations/`, applied to test and production unchanged. No `test-db-apply-*.sql` / `prod-apply-*.sql` copies at the root (these are now ignored).
+- **Scratch work** (probes, previews, screenshots): the session scratchpad or a folder outside the repo, never the repo root.
+- **Worktrees**: `.claude/worktrees/` only, and removed together with their branch once merged.
+- **Design files and backups** (email mock-ups, image originals): outside the repo.
 
 See [docs/backend-architecture.md](docs/backend-architecture.md) and [docs/vendor-architecture.md](docs/vendor-architecture.md) for detail.
 

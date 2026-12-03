@@ -6,7 +6,7 @@ import type { Subscription } from '@/auth/AuthProvider';
  * owner has to start, card and all, before they can use the portal.
  *
  * It lives in the owner's `app_metadata.onboarding_plan`, set by
- * `scripts/prepare-vendor-handover.mjs --require-plan=growth`. `app_metadata`
+ * `scripts/accounts/prepare-vendor-handover.mjs --require-plan=growth`. `app_metadata`
  * is writable only with the service role, so a vendor can't clear it
  * themselves. It is never cleared: once the subscription is live the step is
  * satisfied and does not come back, unless the plan lapses to free.

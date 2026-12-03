@@ -7,6 +7,10 @@
 - Once confirmed, commit straight to `main` (no feature branch, no PR).
 - A push to `main` ships to Production via Vercel, and `supabase db push` applies every pending migration, not just yours. Confirm both before running.
 
+## Where files go
+
+Follow the layout in README ("`scripts/` layout" and "Where things go"): no loose `.sql`, scratch or design files at the repo root; worktrees only under `.claude/worktrees/`, removed with their branch once merged; never leave work in a session scratchpad worktree (temp cleanup wipes it).
+
 ## Shipping cadence and warnings (MUST)
 
 Every push to `main` deploys to Production, and on 3 Oct we shipped four times in six hours. Stability for parents (fast, accurate, never "not found") comes before new features or polish. Aim for **at most 5 Production ships per day** (raised from 2-3 on 2026-10-11 at Aman's instruction), each a larger, verified batch, not many small ones.

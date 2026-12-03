@@ -453,7 +453,7 @@ export async function findEventSessionId(
   // A Wix event has exactly one occurrence, so its activity carries exactly one session — but
   // `.maybeSingle()` resolves to an *error* the moment two rows match, and this activity has
   // duplicated its session row for real before now (see syncEventActivityMirror's own note, and
-  // scripts/dedupe-wix-event-sessions.mjs). That turned a paid ticket into one that never
+  // scripts/wix/dedupe-wix-event-sessions.mjs). That turned a paid ticket into one that never
   // appeared in My Bookings at all. Take the earliest row instead.
   const { data: sessions } = await admin
     .from('activity_sessions')

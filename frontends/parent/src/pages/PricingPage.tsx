@@ -58,7 +58,7 @@ export default function PricingPage() {
   // QA 06/09: "increase the cost of the parents paid subscription... to 15
   // SDG per month or 165 a year" (raised from 9/99). The actual Stripe Price
   // this checkout uses comes from app_config (stripe_plus_price_id /
-  // _annual, see scripts/bootstrap-stripe-mode.mjs) — keep this display in
+  // _annual, see scripts/stripe/bootstrap-stripe-mode.mjs) — keep this display in
   // step with whatever that catalog currently prices Plus at.
   const plusPrice = billing === "monthly" ? "15" : "165";
   const plusPeriod = billing === "monthly" ? "/mo" : "/yr";

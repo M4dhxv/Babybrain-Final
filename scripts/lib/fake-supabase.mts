@@ -1,6 +1,6 @@
 /**
  * A small in-memory stand-in for the Supabase client, just rich enough to run the Wix Events code paths
- * for real in a test (scripts/validate-wix-events-flow.mts): tables are arrays of rows; the query builder
+ * for real in a test (scripts/validate/validate-wix-events-flow.mts): tables are arrays of rows; the query builder
  * supports the filters those paths use (eq / neq / is / in / not / gt / gte / lt / lte / or), order, limit,
  * select / insert / update / delete, maybeSingle / single and awaiting. It does NOT understand embedded
  * selects or SQL — only what this integration needs. Updates and inserts return the affected rows when

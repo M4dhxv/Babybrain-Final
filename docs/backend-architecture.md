@@ -1,6 +1,6 @@
 # BabyBrain Phase 1 — Backend Architecture
 
-Backend design for the existing parent-side frontend (`index.html`, `explore.html`, `matches.html`, `onboarding.html`, `profile.html`, `contact.html`), to be implemented as a Next.js 15 + Supabase application.
+Backend design for the original static parent-side prototype (`index.html`, `explore.html`, `matches.html`, `onboarding.html`, `profile.html`, `contact.html` — since replaced by `frontends/parent/` and removed from the repo on 3 Dec 2026), to be implemented as a Next.js 15 + Supabase application.
 
 **Design philosophy:** Supabase *is* the backend. Next.js talks to Postgres directly through `supabase-js` with RLS enforcing data isolation. There is no separate API server. Custom server code exists only where a secret key is required (GetStream tokens, Resend emails, webhooks, geocoding). Everything else — CRUD, search, recommendations — lives in Postgres as tables, RLS policies, and SQL functions.
 

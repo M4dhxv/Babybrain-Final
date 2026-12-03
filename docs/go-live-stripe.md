@@ -32,9 +32,9 @@ With the live key in `.env.local` (or exported), each of these is dry-run by
 default and idempotent — run without `--apply` first and read the plan.
 
 ```bash
-node scripts/bootstrap-stripe-mode.mjs --apply     # products, prices, app_config
-node scripts/setup-stripe-portal.mjs --apply       # both billing portal configurations
-node scripts/setup-stripe-webhooks.mjs --apply     # both webhook endpoints + signing secrets
+node scripts/stripe/bootstrap-stripe-mode.mjs --apply     # products, prices, app_config
+node scripts/stripe/setup-stripe-portal.mjs --apply       # both billing portal configurations
+node scripts/stripe/setup-stripe-webhooks.mjs --apply     # both webhook endpoints + signing secrets
 ```
 
 What they write:
@@ -74,7 +74,7 @@ and `payout.*` event — which is how vendor payout status went stale for months
 ## 4. Preflight — run this BEFORE pointing production at the key
 
 ```bash
-node scripts/validate-stripe-config.mjs
+node scripts/validate/validate-stripe-config.mjs
 ```
 
 Read-only. It resolves every stored id against the current mode, skips rows
@@ -108,9 +108,9 @@ Expect these, and don't treat them as bugs:
 ## 6. After the switch
 
 ```bash
-node scripts/validate-stripe-config.mjs        # all ids resolve in live
-node scripts/dedupe-vendor-subscriptions.mjs   # report only
-node scripts/dedupe-parent-subscriptions.mjs   # report only
+node scripts/validate/validate-stripe-config.mjs        # all ids resolve in live
+node scripts/stripe/dedupe-vendor-subscriptions.mjs   # report only
+node scripts/stripe/dedupe-parent-subscriptions.mjs   # report only
 ```
 
 The `validate:*` suites that create throwaway data (`validate:payments`,

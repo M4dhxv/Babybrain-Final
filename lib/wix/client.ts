@@ -1,6 +1,6 @@
 /**
  * Server-only Wix Bookings API client. Never import client-side — every call
- * carries a bearer token. Ported from scripts/wix_bookings_test.py's
+ * carries a bearer token. Ported from scripts/wix/wix_bookings_test.py's
  * Bookings v2 flow (services → resources → availability → create booking).
  *
  * Wix Bookings treats APPOINTMENT services and CLASS/COURSE services as two

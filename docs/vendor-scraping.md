@@ -8,7 +8,7 @@ by detecting and filling in a class price from each vendor's public website.
 - Weekly trigger (pg_cron): [`app/api/cron/refresh-vendors/route.ts`](../app/api/cron/refresh-vendors/route.ts)
 - Manual trigger (from `/admin`): [`app/api/admin/vendors/refresh/route.ts`](../app/api/admin/vendors/refresh/route.ts)
 - Run history table: `vendor_sync_runs` (migration `00022`)
-- Offline bulk importer (separate, not this routine): [`scripts/crawl-vendors.mjs`](../scripts/crawl-vendors.mjs)
+- Offline bulk importer (separate, not this routine): [`scripts/data/crawl-vendors.mjs`](../scripts/data/crawl-vendors.mjs)
 
 ## Why Apify
 

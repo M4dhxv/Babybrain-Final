@@ -755,7 +755,7 @@ async function syncProviderWixEventsImpl(
       .update({ wix_missing_since: missingSince, is_published: false })
       .eq('id', row.id);
     // Same "gone" flag propagated to the mirrored activity — matches
-    // scripts/reset-wix-demo-vendor.mjs's reconciliation for Wix Bookings.
+    // scripts/wix/reset-wix-demo-vendor.mjs's reconciliation for Wix Bookings.
     const { data: mirrored } = await admin
       .from('activities')
       .update({ wix_missing_since: missingSince, is_published: false })

@@ -3,8 +3,8 @@ import { createAdminClient } from '@/lib/supabase/admin';
 /**
  * Create a directory vendor by hand, from /admin.
  *
- * Mirrors what `scripts/import-vendors.mjs` does for a crawled vendor and what
- * `scripts/add-vendor-by-hand.sql` did from the SQL editor, but as one call the
+ * Mirrors what `scripts/data/import-vendors.mjs` does for a crawled vendor and what
+ * `scripts/accounts/add-vendor-by-hand.sql` did from the SQL editor, but as one call the
  * founder can make from the panel: the provider, its venues, and its classes.
  *
  * Two things are done for you because forgetting either has caused real bugs:

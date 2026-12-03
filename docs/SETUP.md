@@ -62,7 +62,7 @@ bypass RLS via the service role or `security definer` SQL:
 | Profile/preferences/welcome rows at signup | `handle_new_user()` trigger (definer) | runs before the user has a session |
 | Recommendation writes | `compute_recommendations_for_child()` (definer) | clients are read-only on `user_recommendations` |
 | Rating rollups on `activities` | `refresh_activity_rating()` trigger (definer) | clients can't write `activities` |
-| Activity/session/category management | Supabase Studio / `scripts/seed.mjs` (service role) | no admin portal in Phase 1 |
+| Activity/session/category management | Supabase Studio / `scripts/accounts/seed.mjs` (service role) | no admin portal in Phase 1 |
 | `stream_users` upserts | `/api/chat/token` (service role) | server-controlled mapping |
 | Notification inserts + `email_status` updates | webhooks (service role) | clients may only flip `read_at` |
 | `app_config` reads/writes | definer trigger / service role | holds webhook URL + shared secret |

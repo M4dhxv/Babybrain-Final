@@ -88,7 +88,7 @@ export async function GET(request: Request) {
   if (!type) return NextResponse.json({ error: 'Missing type' }, { status: 400 });
 
   // babybrain.sg is a "coming soon" placeholder, not the deployed app — see
-  // scripts/setup-stripe-portal.mjs. Falls back to the known-working host.
+  // scripts/stripe/setup-stripe-portal.mjs. Falls back to the known-working host.
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://babybrain-final.vercel.app';
   const rendered = renderEmail(type, sampleData(type), {
     appUrl,

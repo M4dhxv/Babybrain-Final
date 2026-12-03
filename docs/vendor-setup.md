@@ -1,8 +1,8 @@
 # BabyBrain Phase 2 — Vendor backend setup & API reference
 
 Everything code-side is built and validated:
-- `node scripts/validate-vendor.mjs` → **22/22** (schema, staff-role RLS, capacity→waitlist, auto-promote, attendance, review RPC, analytics, isolation)
-- `node scripts/validate-vendor-integrations.mjs` → **4/4** (invite auto-link, booking-confirmed email, Stream parent↔provider channel)
+- `node scripts/validate/validate-vendor.mjs` → **22/22** (schema, staff-role RLS, capacity→waitlist, auto-promote, attendance, review RPC, analytics, isolation)
+- `node scripts/validate/validate-vendor-integrations.mjs` → **4/4** (invite auto-link, booking-confirmed email, Stream parent↔provider channel)
 - `npm run build` → all 11 vendor routes compile
 
 Migrations `00006`–`00011` are applied to the hosted DB. Remaining work is **provider-side config** (Stripe dashboard) + giving the frontend the API contract below.
