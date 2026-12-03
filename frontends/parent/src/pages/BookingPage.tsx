@@ -215,7 +215,10 @@ export default function BookingPage() {
   const loadedSpots = useMemo(() => new Map(allSessions.map((s) => [s.id, s.capacity])), [allSessions]);
   const termsFlag = termsPreviewEnabled() && !!activity && !activity.wix_service_type;
   const { terms: liveTerms, termSessionIds, closedSessionIds, termSessions } = useActivityTerms(activity?.id ?? null, termsFlag, loadedSpots);
-  const termEligible = termsFlag && !getParam("token") && liveTerms.length > 0;
+  // A make-up token's "Use" link (&token=) books the term like any other visit: the token is a balance
+  // with this vendor and is offered at checkout. It used to switch the term flow off, which hid every
+  // term session and left "No upcoming sessions".
+  const termEligible = termsFlag && liveTerms.length > 0;
   // With the term's later sessions (past the page's own 40 days) and without an archived term's.
   const everySession = useMemo(
     () => withTermSessions(allSessions, termSessions, closedSessionIds),
@@ -287,6 +290,10 @@ export default function BookingPage() {
     activity_ids: string[] | null; allowed_weekday: number | null; allowed_start_time: string | null;
   };
   const [purchases, setPurchases] = useState<CreditPurchase[]>([]);
+  // Whether the packs on sale here, and this parent's own pack credits, have loaded: until then
+  // "Use a package" is not judged (a &mode=package link must not be bounced before they arrive).
+  const [packsReady, setPacksReady] = useState(false);
+  const [purchasesReady, setPurchasesReady] = useState(false);
   // When 2+ purchases are simultaneously eligible for this session (e.g. a
   // broad "any class" pack alongside an activity-restricted one), the parent
   // picks which to spend from; null defers to the oldest eligible one.
@@ -433,11 +440,17 @@ export default function BookingPage() {
   // What the vendor switched on for this term, and how many trials this child
   // has already used with the vendor (term_trial_remaining).
   const trialState = useTrialRemaining(activity?.id ?? null, childId ?? kids[0]?.id ?? null, termEligible && !!liveTerm?.allowTrial, !!auth);
+  const packagesLinked =
+    packs.length > 0 || purchases.some((p) => !p.activity_ids?.length || p.activity_ids.includes(activity?.id ?? ""));
+  const packInfoReady = packsReady && (!auth || purchasesReady);
   const termOffer: TermOffer = {
     term: !!liveTerm?.termOffered,
     trial: !!liveTerm?.allowTrial,
     single: !!liveTerm?.allowSingles,
-    packages: !!liveTerm?.allowPackages,
+    // Only where a pack can actually be used on this class: one on sale for it (or for all the
+    // provider's classes), or pack credits this parent already holds that cover it. The term's own
+    // "Packages" switch alone offered "Use a package" at classes no pack was linked to.
+    packages: !!liveTerm?.allowPackages && packagesLinked,
     trialLimit: liveTerm?.trialLimit ?? 1,
     trialUsed: trialState?.used ?? 0,
   };
@@ -528,6 +541,7 @@ export default function BookingPage() {
             .filter((p) => activity.companion_enabled !== true || (p.activity_ids?.length === 1 && p.activity_ids[0] === activity.id))
             .filter(isPackOnSale);
       setPacks(applicable);
+      setPacksReady(true);
       // Arrived here with a pack already picked on the Activity page —
       // preselect it the same way the party still needs its own date/time.
       if (wantPackId && applicable.some((p) => p.id === wantPackId)) {
@@ -610,6 +624,7 @@ export default function BookingPage() {
               allowed_start_time: r.packages?.allowed_start_time ?? null,
             }))
         );
+        setPurchasesReady(true);
       });
   }, [auth, activity?.provider_id]);
 
@@ -1764,11 +1779,11 @@ export default function BookingPage() {
       (bookMode === "term" && !o.term) ||
       (bookMode === "single" && (!o.single || (o.trial && o.trialUsed < o.trialLimit))) ||
       (bookMode === "trial" && (!o.trial || o.trialUsed >= o.trialLimit)) ||
-      (bookMode === "package" && !o.packages);
+      (bookMode === "package" && !o.packages && packInfoReady);
     // Back to the whole term; when no group offers it (00275), to whatever is offered instead.
     if (gone) chooseMode(bookMode === "trial" && o.single ? "single" : o.term ? "term" : trialLeft ? "trial" : o.single ? "single" : o.packages ? "package" : "term");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [termEligible, bookMode, termOffer.term, termOffer.trial, termOffer.single, termOffer.packages, termOffer.trialUsed, termOffer.trialLimit, trialState, auth]);
+  }, [termEligible, bookMode, termOffer.term, termOffer.trial, termOffer.single, termOffer.packages, termOffer.trialUsed, termOffer.trialLimit, trialState, auth, packInfoReady]);
 
   /** Same paperwork and age checks as a single booking; null when fine. */
   function termCheckProblem(): string | null {
@@ -1786,8 +1801,10 @@ export default function BookingPage() {
     try {
       const { url } = await apiPost<{ url?: string }>("/api/terms/checkout", {
         group_id: groupId,
-        // Term credit for a whole term; make-up tokens for a trial or single.
+        // A whole term: use_credit = term credit from an earlier withdrawal, use_make_up = make-up tokens
+        // for what that credit leaves. A trial or single: use_credit = make-up tokens (as before).
         ...((bookMode === "term" && termCredit && useCredit) || (termOneSeat && creditApplyCents > 0) ? { use_credit: true } : {}),
+        ...(bookMode === "term" && creditApplyCents > 0 ? { use_make_up: true } : {}),
       });
       if (url) { window.location.href = url; return; }
       setBusy(false);
@@ -1976,7 +1993,7 @@ export default function BookingPage() {
     }
 
     const go = () => {
-      if (redeemToken) return pay();
+      if (redeemToken && !termEligible) return pay();
       // A Wix Event is always bought as a ticket through Wix — package
       // credits and pack purchases don't apply, and redeem_package_credit
       // 400s on an event occurrence. Guard here too in case payWith is stale.
@@ -2016,12 +2033,19 @@ export default function BookingPage() {
   // A trial or single date with no place left: booking it joins the waitlist.
   const termOneOffSpots = termOneOffUnit != null && sessionId ? spotsBySession.get(sessionId) : undefined;
   const termOneOffFull = termOneOffSpots != null && termOneOffSpots <= 0;
-  // Make-up credit with this class's vendor: applies to a single session (native or Wix-linked) and to a
-  // pack purchase. Not to a pack credit, a course, a ticketed event, a term enrolment (it has its own credit),
-  // or a monthly-billed class. A term trial / single session takes them too (/api/terms/checkout).
-  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termMode && !termOneOffFull && !monthlyBilled;
+  // Make-up credit with this class's vendor: applies to a single session (native or Wix-linked), to a
+  // pack purchase, and to a term: its trial / single sessions and a whole-term enrolment
+  // (/api/terms/checkout). Not to a pack credit, a course, a ticketed event, a monthly-billed class,
+  // or a free waitlist place.
+  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termOneOffFull && !termSlotFull && !monthlyBilled;
   const vendorCredit = creditApplicable && activity?.provider_id ? credit.byProvider[activity.provider_id] ?? null : null;
-  const baseCents = selectedPack ? selectedPack.price_cents : Math.round(((shownTotal ?? 0) + addonTotal) * 100);
+  // A whole term: credit from an earlier withdrawal (00274) pays first, as the server applies it, and
+  // make-up tokens pay what it leaves.
+  const termTotalCents = termMode && termTotal != null ? Math.round(termTotal * 100) : 0;
+  const termCreditApplyCents = termMode && termCredit && useCredit && !termSlotFull ? creditToApply(termTotalCents, termCredit.cents) : 0;
+  const baseCents = termMode
+    ? termTotalCents - termCreditApplyCents
+    : selectedPack ? selectedPack.price_cents : Math.round(((shownTotal ?? 0) + addonTotal) * 100);
   const creditApplyCents = spendMakeUp && vendorCredit ? creditToApply(baseCents, vendorCredit.cents) : 0;
   const cardCents = Math.max(baseCents - creditApplyCents, 0);
   const payLabel = !auth
@@ -2033,7 +2057,10 @@ export default function BookingPage() {
     : termSlotFull
       ? `Join the waitlist${termSiblings.length > 0 ? ` for ${termSiblings.length + 1} children` : ""} (free)`
     : termMode
-      ? `Enrol ${termSiblings.length > 0 ? `${termSiblings.length + 1} children` : "for the term"}${termTotal != null ? ` — $${termTotal.toFixed(2).replace(/\.00$/, "")}` : ""}`
+      ? `Enrol ${termSiblings.length > 0 ? `${termSiblings.length + 1} children` : "for the term"}${
+          termTotal == null ? ""
+          : (termCreditApplyCents > 0 || creditApplyCents > 0) && cardCents === 0 ? " — paid with credit"
+          : ` — $${(termCreditApplyCents > 0 || creditApplyCents > 0 ? cardCents / 100 : termTotal).toFixed(2).replace(/\.00$/, "")}`}`
     : isRsvpEvent
       ? "RSVP"
     : isEvent
@@ -2234,8 +2261,8 @@ export default function BookingPage() {
                 {sessions.length === 0 ? (
                   <p className="rounded-[12px] bg-[#FFF5F8] p-4 font-semibold text-[#5a6690]">
                     {isCourse
-                      ? "This course is currently full — no dates have spaces left. Check back soon, or try “Enquire Now” on the class page."
-                      : "No upcoming sessions scheduled yet — try “Enquire Now” on the class page to ask the provider."}
+                      ? <>This course is currently full — no dates have spaces left. Check back soon, or <a href={`/activity?slug=${activity.slug}&chat=1`} className="font-black text-baby-pink underline">Chat with provider</a> to ask about a place.</>
+                      : <>No upcoming sessions scheduled yet. <a href={`/activity?slug=${activity.slug}&chat=1`} className="font-black text-baby-pink underline">Chat with provider</a> to ask when the next ones are.</>}
                   </p>
                 ) : (
                   <>
@@ -2300,7 +2327,7 @@ export default function BookingPage() {
                     )}
                     {!termEligible && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length === 0 && (
                       <p className="rounded-[12px] bg-[#FFF5F8] p-4 font-semibold text-[#5a6690]">
-                        Bookings for the upcoming sessions are closed — try “Enquire Now” on the class page to ask the provider.
+                        Bookings for the upcoming sessions are closed. <a href={`/activity?slug=${activity.slug}&chat=1`} className="font-black text-baby-pink underline">Chat with provider</a> to ask about a place.
                       </p>
                     )}
                     {!termEligible && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length > 0 && (
@@ -2831,9 +2858,14 @@ export default function BookingPage() {
               </div>
               <div className="my-5 border-t border-[#F4EFF0]" />
               <p className="flex justify-between text-lg font-black"><span>{monthlyBilled ? "On your monthly invoice" : "Total"}</span><span className="text-baby-pink">{displayTotal != null ? `$${displayTotal.toFixed(2)}` : "Price on enquiry"}</span></p>
-              {creditApplyCents > 0 && (
+              {(creditApplyCents > 0 || termCreditApplyCents > 0) && (
                 <>
-                  <p className="mt-2 flex justify-between text-sm font-bold text-[#3f4b78]"><span>Make-up token ({vendorCredit?.name})</span><span>−{dollars(creditApplyCents)}</span></p>
+                  {termCreditApplyCents > 0 && (
+                    <p className="mt-2 flex justify-between text-sm font-bold text-[#3f4b78]"><span>Term credit</span><span>−{dollars(termCreditApplyCents)}</span></p>
+                  )}
+                  {creditApplyCents > 0 && (
+                    <p className="mt-2 flex justify-between text-sm font-bold text-[#3f4b78]"><span>Make-up token ({vendorCredit?.name})</span><span>−{dollars(creditApplyCents)}</span></p>
+                  )}
                   <p className="mt-2 flex justify-between text-lg font-black"><span>To pay</span><span className="text-baby-pink">{dollars(cardCents)}</span></p>
                 </>
               )}
@@ -2842,14 +2874,14 @@ export default function BookingPage() {
         </section>
         <section className="mt-5 grid items-center gap-5 rounded-[16px] border border-[#EBE3E5] bg-white p-6 shadow-card md:grid-cols-[1fr_360px]">
           <div>
-            <div className="flex items-center gap-5"><span className="grid h-16 w-16 place-items-center rounded-full bg-[#FEEBF2] text-baby-cta"><Icon name="lock" className="h-8 w-8" /></span><p><span className="block font-bold">{monthlyBilled ? "Added to your monthly invoice" : "Total amount"}</span><strong className="text-3xl">{displayTotal != null ? `${(creditApplyCents > 0 ? cardCents / 100 : displayTotal).toFixed(2)}` : "—"}</strong></p></div>
+            <div className="flex items-center gap-5"><span className="grid h-16 w-16 place-items-center rounded-full bg-[#FEEBF2] text-baby-cta"><Icon name="lock" className="h-8 w-8" /></span><p><span className="block font-bold">{monthlyBilled ? "Added to your monthly invoice" : "Total amount"}</span><strong className="text-3xl">{displayTotal != null ? `${(creditApplyCents > 0 || termCreditApplyCents > 0 ? cardCents / 100 : displayTotal).toFixed(2)}` : "—"}</strong></p></div>
             {termMode && termCredit && !termSlotFull && termTotal != null && termTotal > 0 && (
               <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-[10px] bg-[#EDF7FD] px-3.5 py-2.5 text-sm font-bold text-[#34406f]">
                 <input type="checkbox" checked={useCredit} onChange={(e) => setUseCredit(e.target.checked)} className="mt-1 h-4 w-4 accent-[#FA4D8D]" />
                 <span>
                   Use my ${(termCredit.cents / 100).toFixed(2)} credit{activity?.provider_name ? ` with ${activity.provider_name}` : ""}
                   {termCredit.expiresAt ? ` (valid until ${sgDay(termCredit.expiresAt)})` : ""}.
-                  {useCredit ? ` You'll pay $${Math.max(0, termTotal - termCredit.cents / 100).toFixed(2)} by card.` : ""}
+                  {useCredit ? (cardCents > 0 ? ` You'll pay ${dollars(cardCents)} by card.` : " Nothing to pay by card.") : ""}
                 </span>
               </label>
             )}
@@ -2891,7 +2923,7 @@ export default function BookingPage() {
               <Icon name="calendar" className="mr-2 inline h-5 w-5" />
               {isEvent
                 ? "This event is sold out."
-                : "This course is currently full — check back soon, or use “Enquire Now” on the class page."}
+                : <>This course is currently full. Check back soon, or <a href={`/activity?slug=${activity.slug}&chat=1`} className="font-black text-baby-pink underline">Chat with provider</a> to ask about a place.</>}
             </div>
           ) : (
             // Greyed out (not `disabled`) while a slot or required terms are

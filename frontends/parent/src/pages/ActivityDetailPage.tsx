@@ -595,6 +595,17 @@ export default function ActivityDetailPage() {
     return () => { live = false; };
   }, [session, activity?.id]);
 
+  // "Chat with provider" links from the booking page (&chat=1) open the chat on arrival, once, when this
+  // parent can use it (the same rules as the Chat with provider button below). Otherwise they land
+  // here and the button shows why it is unavailable.
+  const chatAutoOpened = useRef(false);
+  useEffect(() => {
+    if (chatAutoOpened.current || getParam("chat") !== "1" || !activity || !session || !isPlus) return;
+    if (activity.external_booking_url || !activity.provider_can_message || !activity.provider_id) return;
+    chatAutoOpened.current = true;
+    setEnquiring(true);
+  }, [activity, session, isPlus]);
+
   if (loading) {
     return (
       <PageShell active="/explore">
@@ -692,7 +703,8 @@ export default function ActivityDetailPage() {
           ...(s.offers.term ? ["Term"] : []),
           ...(s.offers.single ? ["Single"] : []),
           ...(s.offers.trial ? ["Trial"] : []),
-          ...(s.offers.package ? ["Packs"] : []),
+          // Only where a pack is actually on sale for this class (the term's switch alone is not enough).
+          ...(s.offers.package && packagesOpen && packs.length > 0 ? ["Packs"] : []),
         ],
       })),
       price: `${Math.min(...prices) === Math.max(...prices) ? money(prices[0]) : `From ${money(Math.min(...prices))}`}${early ? ` · early price until ${earlyDateLabel(early.until)}` : ""}`,

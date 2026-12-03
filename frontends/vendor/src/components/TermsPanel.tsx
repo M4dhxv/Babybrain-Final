@@ -316,8 +316,11 @@ function TermWithdrawals({ termIds }: { termIds: string[] }) {
   const rest = rows.filter((r) => r.status !== 'refund_due');
   const usd = (n: number) => `SGD ${n.toFixed(2).replace(/\.00$/, '')}`;
   const label = (r: TermWithdrawal) =>
+    [mainLabel(r), r.makeUp > 0 ? `${usd(r.makeUp)} make-up tokens returned` : ''].filter(Boolean).join(' · ');
+  const mainLabel = (r: TermWithdrawal) =>
     r.status === 'refund_done' ? `Refunded ${usd(r.refund ?? 0)} (fee ${usd(r.fee ?? 0)})`
-    : r.status === 'credit_issued' ? `${usd(r.credit)} credit issued`
+    : r.status === 'credit_issued'
+      ? r.credit <= 0 ? '' : `${usd(r.credit)} credit issued${r.creditExpiresAt ? ` · valid until ${new Date(r.creditExpiresAt).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}`
     : r.status === 'no_refund' ? 'No refund (policy)'
     : 'Nothing was paid';
 
@@ -339,7 +342,9 @@ function TermWithdrawals({ termIds }: { termIds: string[] }) {
     <section className="rounded-2xl border border-gray-200 bg-white p-5">
       <h4 className="text-lg font-bold text-gray-900">Withdrawals</h4>
       <p className={cn('mt-0.5', hintCls)}>
-        Families who left a term before it started. Refund money by hand in Stripe, then record it here so they are told.
+        {due.length > 0
+          ? 'Families who left a term before it started. Refund money by hand in Stripe, then mark it refunded below so they are told.'
+          : 'Families who left a term before it started, and what they got back. Credits are issued automatically; nothing to do.'}
       </p>
       {due.length > 0 && (
         <div className="mt-4 space-y-3">

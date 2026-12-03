@@ -39,10 +39,20 @@ import { countChildren, termLineItem, termWhen, weeklyTimes } from '@/lib/term-c
  * (00276), exactly as an ordinary class is: `use_credit: true` holds them on the seats, and the
  * database settles or returns them as the seats are confirmed or cancelled.
  *
- * Body: { group_id: string, use_credit?: boolean } or { booking_id: string } (one waitlist place)
+ * A whole term can be paid with make-up tokens too (`use_make_up: true`), for whatever term credit
+ * leaves. `use_credit` keeps meaning term credit for a term, so an older page that sends only it
+ * behaves exactly as before. A withdrawal gives the token part back as tokens, never as cash (00285).
+ *
+ * Body: { group_id: string, use_credit?: boolean, use_make_up?: boolean } or { booking_id: string }
+ * (one waitlist place)
  */
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => ({}))) as { group_id?: string; booking_id?: string; use_credit?: boolean };
+  const body = (await request.json().catch(() => ({}))) as {
+    group_id?: string;
+    booking_id?: string;
+    use_credit?: boolean;
+    use_make_up?: boolean;
+  };
   const { user } = await getAuthedContext(request);
   if (!user) return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
   if (!body.group_id && !body.booking_id) {
@@ -279,10 +289,12 @@ export async function POST(request: Request) {
       ...(stillWaitlisted > 0 ? { wl: String(stillWaitlisted) } : {}),
     }).toString();
 
-  // Make-up tokens (00276), for a trial or single session. The seat keeps its full price and
-  // records how much of it credit covered, which is what the ledger and a later cancel read.
+  // Make-up tokens (00276), for a trial or single session and (after any term credit) a whole term.
+  // The seat keeps its price and records how much of it credit covered, which is what the ledger, a
+  // later cancel and a withdrawal read.
   let makeUpCents = 0;
-  if (kind !== 'term' && chargeCents > 0) {
+  const wantMakeUp = kind === 'term' ? !!body.use_make_up : !!body.use_credit;
+  if (chargeCents > 0) {
     // Credit already held on a seat from an earlier, unfinished checkout counts whether or not
     // the box is ticked this time: it is spent when the seat confirms, so the card must not
     // also be charged for it.
@@ -292,7 +304,7 @@ export async function POST(request: Request) {
     );
     makeUpCents = seatIds.reduce((n, id) => n + (existing.get(id) ?? 0), 0);
     const providerId = activity?.provider_id ?? null;
-    if (body.use_credit && providerId) {
+    if (wantMakeUp && providerId) {
       const balance = await creditBalance(admin, user.id, providerId);
       // Keep the card at or above Stripe's 50c minimum unless credit covers everything.
       let want = Math.min(chargeCents, makeUpCents + balance);
@@ -310,7 +322,20 @@ export async function POST(request: Request) {
   }
   const cardCents = Math.max(chargeCents - makeUpCents, 0);
 
-  // Tokens cover everything: no card. Seat them (a waitlist claim is re-checked for room).
+  // Tokens cover everything: no card. A whole term's seats are already held (one on every session),
+  // so they are settled like a free enrolment, with any term credit set aside for them spent too.
+  if (kind === 'term' && makeUpCents > 0 && cardCents === 0) {
+    const { failed } = await confirmPaidBookingSeats(admin as never, {
+      seatIds,
+      groupId,
+      paymentIntent: null,
+      scopeUserId: user.id,
+      termGroupId: creditCents > 0 ? groupId : null,
+    });
+    if (failed) return NextResponse.json({ error: 'Could not confirm the booking. Please try again.' }, { status: 503 });
+    return NextResponse.json({ url: `${successUrl}&credit=1`, credit_only: true });
+  }
+  // A trial or single: seat it (a waitlist claim is re-checked for room).
   if (makeUpCents > 0 && cardCents === 0) {
     const seated = await confirmCreditSeats(admin, seatIds);
     if (seated.failed) {
@@ -354,11 +379,13 @@ export async function POST(request: Request) {
           unit_amount: cardCents,
           product_data: {
             name:
-              creditCents > 0
-                ? `${unitLabel} (after $${(creditCents / 100).toFixed(2)} credit)`
-                : makeUpCents > 0
-                  ? `${unitLabel} (after $${(makeUpCents / 100).toFixed(2)} make-up token)`
-                  : unitLabel,
+              creditCents > 0 && makeUpCents > 0
+                ? `${unitLabel} (after $${(creditCents / 100).toFixed(2)} credit and $${(makeUpCents / 100).toFixed(2)} make-up token)`
+                : creditCents > 0
+                  ? `${unitLabel} (after $${(creditCents / 100).toFixed(2)} credit)`
+                  : makeUpCents > 0
+                    ? `${unitLabel} (after $${(makeUpCents / 100).toFixed(2)} make-up token)`
+                    : unitLabel,
           },
         },
         quantity: 1,
@@ -374,7 +401,7 @@ export async function POST(request: Request) {
       // too many for one value (500 characters), so it is written over several.
       ...(kind === 'term' ? termSeatMetadata(seatIds) : { seat_ids: seatIds.join(',') }),
       term_booking: kind,
-      // What the card was not charged: term credit, or make-up tokens (never both).
+      // What the card was not charged: term credit and make-up tokens together.
       ...(creditCents + makeUpCents > 0 ? { credit_cents: String(creditCents + makeUpCents) } : {}),
     },
     success_url: `${successUrl}&session_id={CHECKOUT_SESSION_ID}`,

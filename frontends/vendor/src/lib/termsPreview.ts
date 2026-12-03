@@ -1245,7 +1245,7 @@ export function withdrawalNotice(
     return {
       tone: 'info',
       title: 'Withdrawing',
-      text: `You can withdraw${until}. You'll get a credit for what you paid, to use on another term with ${who}, valid for ${p.creditDays} days. It isn't paid back to your card.`,
+      text: `You can withdraw${until}. You'll get a credit for what you paid, to use on another term with ${who}, valid for ${p.creditDays} days. It isn't refunded to your original payment method.`,
     };
   }
   return {
@@ -1267,6 +1267,10 @@ export type TermWithdrawal = {
   /** Dollars paid in cash, and the credit handed back. */
   paid: number;
   credit: number;
+  /** Credit withdrawals only: when the credit runs out. */
+  creditExpiresAt: string | null;
+  /** Make-up tokens the family had spent on the term, back in their balance with you (00285). */
+  makeUp: number;
   /** Money refunds only, once processed: what the processor kept, and what went back. */
   fee: number | null;
   refund: number | null;
@@ -1279,16 +1283,21 @@ type WithdrawalDbRow = {
   paid_cents: number; credit_cents: number; fee_cents: number | null; refund_cents: number | null;
   created_at: string; processed_at: string | null;
   terms: { name: string } | null; children: { name: string } | null;
+  term_credits: { expires_at: string } | null;
+  make_up_cents?: number;
 };
+
+const WITHDRAWAL_COLS =
+  'id, term_id, outcome, status, paid_cents, credit_cents, fee_cents, refund_cents, created_at, processed_at, terms(name), children(name), term_credits(expires_at)';
 
 /** Who has withdrawn from these terms, newest first. Reading is limited by the database to the vendor's own team. */
 export async function fetchTermWithdrawals(termIds: string[]): Promise<TermWithdrawal[]> {
   if (termIds.length === 0) return [];
-  const { data, error } = await db
-    .from('term_withdrawals')
-    .select('id, term_id, outcome, status, paid_cents, credit_cents, fee_cents, refund_cents, created_at, processed_at, terms(name), children(name)')
-    .in('term_id', termIds)
-    .order('created_at', { ascending: false });
+  const read = (cols: string) =>
+    db.from('term_withdrawals').select(cols).in('term_id', termIds).order('created_at', { ascending: false });
+  let { data, error } = await read(`${WITHDRAWAL_COLS}, make_up_cents`);
+  // A database without 00285 has no make_up_cents: read the rest.
+  if (error) ({ data, error } = await read(WITHDRAWAL_COLS));
   if (error) throw error;
   return ((data ?? []) as unknown as WithdrawalDbRow[]).map((r) => ({
     id: r.id,
@@ -1299,6 +1308,8 @@ export async function fetchTermWithdrawals(termIds: string[]): Promise<TermWithd
     status: r.status,
     paid: toDollars(r.paid_cents),
     credit: toDollars(r.credit_cents),
+    creditExpiresAt: r.term_credits?.expires_at ?? null,
+    makeUp: toDollars(r.make_up_cents ?? 0),
     fee: r.fee_cents != null ? toDollars(r.fee_cents) : null,
     refund: r.refund_cents != null ? toDollars(r.refund_cents) : null,
     createdAt: r.created_at,

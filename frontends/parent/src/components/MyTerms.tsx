@@ -44,6 +44,8 @@ export type MyTermOutcome = {
   /** Credit handed back, with when it runs out. */
   creditCents: number;
   creditExpires: string | null;
+  /** Make-up tokens spent on the term, back in the family's balance (00285). */
+  makeUpCents: number;
 };
 
 type WithdrawalRow = {
@@ -53,6 +55,8 @@ type WithdrawalRow = {
   fee_cents: number | null;
   refund_cents: number | null;
   credit_cents: number;
+  /** 00285; missing on a database without it. */
+  make_up_cents?: number;
   term_credits: { expires_at: string } | null;
 };
 
@@ -116,17 +120,24 @@ function outcomeOf(ids: string[], byEnrolment: Map<string, WithdrawalRow>): MyTe
     refundCents: allDone ? rows.reduce((n, r) => n + (r.refund_cents ?? 0), 0) : null,
     creditCents: rows.reduce((n, r) => n + r.credit_cents, 0),
     creditExpires: expires,
+    makeUpCents: rows.reduce((n, r) => n + (r.make_up_cents ?? 0), 0),
   };
 }
 
 /** What the family is told about their withdrawal. (`money` is the cents formatter declared further down.) */
 function outcomeText(o: MyTermOutcome): string {
+  const tokens = o.makeUpCents > 0 ? ` The ${money(o.makeUpCents)} you paid with make-up tokens is back in your balance with this provider.` : "";
+  return (outcomeMain(o) + tokens).trim();
+}
+
+function outcomeMain(o: MyTermOutcome): string {
   switch (o.status) {
     case "refund_due":
       return `Refund requested: ${money(o.paidCents)} paid, less the payment-processing fee Stripe keeps. It is processed by hand, so allow some time.${o.creditCents > 0 ? ` The ${money(o.creditCents)} you paid with credit has come back as credit.` : ""}`;
     case "refund_done":
-      return `Refunded ${money(o.refundCents ?? 0)} to your card (${money(o.paidCents)} paid, less ${money(o.feeCents ?? 0)} processing fee).`;
+      return `Refunded ${money(o.refundCents ?? 0)} to your original payment method (${money(o.paidCents)} paid, less ${money(o.feeCents ?? 0)} processing fee).`;
     case "credit_issued":
+      if (o.creditCents === 0) return "";
       return `${money(o.creditCents)} credit added for another term with this provider${o.creditExpires ? `, valid until ${sgDay(o.creditExpires)}` : ""}. You can use it when you enrol.`;
     case "no_refund":
       return "This term was non-refundable, so nothing was returned.";
@@ -150,7 +161,14 @@ export function useMyTerms(userId: string | null | undefined, enabled: boolean) 
         .order("created_at", { ascending: false }),
       termsDb.rpc("my_term_waitlist"),
       // Older databases have no such table yet: the error just leaves this empty.
-      termsDb.from("term_withdrawals").select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, term_credits(expires_at)").eq("user_id", userId),
+      termsDb
+        .from("term_withdrawals")
+        .select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, make_up_cents, term_credits(expires_at)")
+        .eq("user_id", userId)
+        // A database without 00285 has no make_up_cents: read the rest.
+        .then((r) => r.error
+          ? termsDb.from("term_withdrawals").select("enrolment_id, status, paid_cents, fee_cents, refund_cents, credit_cents, term_credits(expires_at)").eq("user_id", userId)
+          : r),
     ]);
     const withdrawalByEnrolment = new Map(((wds ?? []) as unknown as WithdrawalRow[]).map((w) => [w.enrolment_id, w]));
     // A pair of slots shows as one card: name its slots (readable while the term is on sale).

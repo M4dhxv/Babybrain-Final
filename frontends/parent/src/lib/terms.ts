@@ -103,7 +103,7 @@ export function withdrawalNotice(
     return {
       tone: "info",
       title: "Withdrawing",
-      text: `You can withdraw${until}. You'll get a credit for what you paid, to use on another term with ${who}, valid for ${p.creditDays} days. It isn't paid back to your card.`,
+      text: `You can withdraw${until}. You'll get a credit for what you paid, to use on another term with ${who}, valid for ${p.creditDays} days. It isn't refunded to your original payment method.`,
     };
   }
   return {

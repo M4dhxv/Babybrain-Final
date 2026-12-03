@@ -568,7 +568,7 @@ const T: Record<string, Template> = {
     const days = Number(d.credit_days ?? NaN);
     const outcome =
       status === 'refund_due'
-        ? p('Your refund is the amount you paid less the payment processing fee. It is processed by hand, and we will email you again once it has gone back to your card.')
+        ? p('Your refund is the amount you paid less the payment processing fee. It is processed by hand, and we will email you again once it has gone back to your original payment method.')
         : status === 'credit_issued'
           ? p(`${credit ? `You now have a ${bold(credit)} credit` : 'You now have a credit'} with the provider, which you can use on another term of theirs${Number.isFinite(days) && days > 0 ? `, valid for ${days} days` : ''}.`)
           : status === 'no_refund'
@@ -589,7 +589,7 @@ const T: Record<string, Template> = {
     const amount = Number.isFinite(c) && c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : null;
     return wrap(ctx, 'Your refund has been processed 👶🧠',
       p(greet(ctx.recipientName)) +
-      p(`Your refund${amount ? ` of ${bold(amount)}` : ''} for ${bold(term)} has gone back to the card you paid with.`) +
+      p(`Your refund${amount ? ` of ${bold(amount)}` : ''} for ${bold(term)} has gone back to your original payment method.`) +
       p('It can take a few working days to show on your statement, depending on your bank.') +
       sign);
   },
