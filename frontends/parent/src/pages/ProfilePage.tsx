@@ -45,7 +45,7 @@ import { sessionCacheGet, sessionCacheSet, sessionCacheInvalidate } from "../lib
 import { apiGet, apiPost } from "../lib/api";
 import { CHAT_TYPES_FILTER } from "../lib/notifications";
 import { cleanRpcErrorMessage } from "../lib/errors";
-import { MyTermsList, useMyTerms } from "../components/MyTerms";
+import { CancelledTerms, MyTermsList, useMyTerms, type MyTerm } from "../components/MyTerms";
 import { MonthlyPanel } from "../components/MonthlyPanel";
 import { useMonthly, monthlyBillingLive } from "../lib/monthly";
 import { termsDb } from "../lib/terms";
@@ -3094,6 +3094,7 @@ export default function ProfilePage() {
           {tab === "past" && (
             <PastActivitiesTab
               items={pastBookings}
+              cancelledTerms={myTerms.filter((t) => t.status === "withdrawn" && (!childFilter || t.childId === childFilter))}
               loading={!bookingsLoaded}
               onChanged={loadBookings}
               filterChips={<ChildSelect kids={children} value={childFilter} onChange={setChildFilter} />}
@@ -3712,12 +3713,15 @@ function DeleteAccountPanel({ isPlus }: { isPlus: boolean }) {
  *  attended section?" */
 function PastActivitiesTab({
   items,
+  cancelledTerms = [],
   onChanged,
   filterChips,
   groups,
   loading = false,
 }: {
   items: BookingItem[];
+  /** Withdrawn term places (sheet 3 Dec, rows 85 and 89): listed under Cancelled with the cancelled sessions. */
+  cancelledTerms?: MyTerm[];
   onChanged: () => void;
   filterChips?: ReactNode;
   /** Set when "All children" is chosen and there's more than one child: the
@@ -3813,7 +3817,7 @@ function PastActivitiesTab({
   }
 
   /** The three attendance sections for one list of classes. */
-  function Sections({ list }: { list: BookingItem[] }) {
+  function Sections({ list, terms = [] }: { list: BookingItem[]; terms?: MyTerm[] }) {
     const cancelledList = list.filter((b) => b.status === "cancelled");
     const live = list.filter((b) => b.status !== "cancelled");
     const attended = live.filter((b) => statusOf(b) === "present");
@@ -3839,10 +3843,13 @@ function PastActivitiesTab({
             ? <p className="rounded-[12px] bg-[#FFF5F8] p-4 text-sm font-semibold text-[#68718f]">Nothing missed — nice work.</p>
             : <div className="space-y-3">{notAttended.map((b) => <Row key={b.id} b={b} />)}</div>}
         </section>
-        {cancelledList.length > 0 && (
+        {(cancelledList.length > 0 || terms.length > 0) && (
           <section>
-            <h2 className="mb-2 text-sm font-black text-[#46527d]">Cancelled ({cancelledList.length})</h2>
-            <div className="space-y-3">{cancelledList.map((b) => <Row key={b.id} b={b} />)}</div>
+            <h2 className="mb-2 text-sm font-black text-[#46527d]">Cancelled ({cancelledList.length + terms.length})</h2>
+            <div className="space-y-3">
+              <CancelledTerms terms={terms} />
+              {cancelledList.map((b) => <Row key={b.id} b={b} />)}
+            </div>
           </section>
         )}
       </div>
@@ -3858,19 +3865,23 @@ function PastActivitiesTab({
 
       {loading ? (
         <BookingsSkeleton />
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && cancelledTerms.length === 0 ? (
         <EmptyPanel icon="check" copy="Nothing here yet — sessions move across once their time has passed." cta="Browse activities" href="/explore" />
       ) : groups ? (
         <div className="mt-4 space-y-8">
           {groups.map((g) => (
             <section key={g.key}>
               <h2 className="mb-3 border-b border-[#F4EFF0] pb-2 text-[19px] font-black">{g.name}</h2>
-              <Sections list={g.items} />
+              <Sections list={g.items} terms={cancelledTerms.filter((t) => (t.childId ?? "unassigned") === g.key)} />
             </section>
           ))}
+          {/* A child whose only past item is a withdrawn term has no group above. */}
+          {cancelledTerms.filter((t) => !groups.some((g) => g.key === (t.childId ?? "unassigned"))).length > 0 && (
+            <Sections list={[]} terms={cancelledTerms.filter((t) => !groups.some((g) => g.key === (t.childId ?? "unassigned")))} />
+          )}
         </div>
       ) : (
-        <Sections list={items} />
+        <Sections list={items} terms={cancelledTerms} />
       )}
     </div>
   );

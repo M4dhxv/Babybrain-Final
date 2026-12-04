@@ -419,10 +419,7 @@ export function TermComboPicker({
                 {perClass != null && perClass > 0 ? `You pay $${fullPrice} less $${perClass} for each, so $${payNow}.` : "This term is the same price whenever you join."}
               </p>
             )}
-            <p className="mt-1 text-xs font-semibold text-[#697390]">
-              Same {groups.length} sessions every week.{" "}
-              {allowMidTerm ? `Joining closes when ${minLeft} sessions are left in a slot.` : "Joining closes once the term starts."}
-            </p>
+            {/* Sheet 3 Dec, row 80: the "Same N sessions every week. Joining closes when…" line is gone. */}
             {full.length > 0 && (
               <p className="mt-2 rounded-[10px] bg-palette-yellowSoft px-3 py-2 text-sm font-bold text-palette-yellowInk">
                 {full.map((s) => s.label).join(" and ")} {full.length === 1 ? "is" : "are"} full. Join the waitlist for this exact pair for free.

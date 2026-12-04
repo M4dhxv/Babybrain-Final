@@ -33,6 +33,8 @@ export type MyTerm = {
   withdraw: WithdrawPolicy;
   /** What happened when the family withdrew under that policy; null if they have not. */
   outcome: MyTermOutcome | null;
+  /** Every session of this child's place, in date order (sheet 3 Dec, row 90). */
+  sessions: { startsAt: string; cancelled: boolean }[];
 };
 
 /** The result of a withdrawal under a term's policy (term_withdrawals, 00274). */
@@ -147,7 +149,8 @@ function outcomeMain(o: MyTermOutcome): string {
       if (o.creditCents === 0) return "";
       // 00286: newer credit withdrawals are make-up credit, for any of the provider's activities.
       if (o.creditAsMakeUp) return `${money(o.creditCents)} credit added to your make-up balance with this provider${o.creditExpires ? `, valid until ${sgDay(o.creditExpires)}` : ""}. You can spend it on any of their activities.`;
-      return `${money(o.creditCents)} credit added for another term with this provider${o.creditExpires ? `, valid until ${sgDay(o.creditExpires)}` : ""}. You can use it when you enrol.`;
+      // Sheet 3 Dec, row 84: described as credit for any of the provider's activities.
+      return `${money(o.creditCents)} credit added with this provider${o.creditExpires ? `, valid until ${sgDay(o.creditExpires)}` : ""}. You can use it on any of their activities.`;
     case "no_refund":
       return "This term was non-refundable, so nothing was returned.";
     default:
@@ -225,12 +228,18 @@ export function useMyTerms(userId: string | null | undefined, enabled: boolean) 
         : [];
     setTerms(
       merged
-        .map((r): MyTerm => {
+        .map((r): MyTerm & { paidOnce: boolean } => {
           const live = r.bookings.filter((b) => b.status !== "cancelled" && b.activity_sessions);
           const starts = live.map((b) => b.activity_sessions!.starts_at).sort();
           const future = starts.filter((s) => Date.parse(s) > now);
+          // Sheet 3 Dec, row 85: a place withdrawn part-way (by the provider, after some classes) keeps its
+          // past classes, so it is "withdrawn" when its later classes were all cancelled, not "finished".
+          const lastLive = starts[starts.length - 1] ?? "";
+          // (Two or more: one cancelled last class is the provider cancelling a class, not a withdrawal.)
+          const cutAfter = r.bookings.filter((b) => b.status === "cancelled" && b.activity_sessions && b.activity_sessions.starts_at > lastLive).length;
+          const cutShort = future.length === 0 && (cutAfter >= 2 || (cutAfter >= 1 && withdrawalByEnrolment.has(r.id)));
           const status: MyTerm["status"] =
-            live.length === 0 ? "withdrawn"
+            live.length === 0 || cutShort ? "withdrawn"
             : live.some((b) => b.status === "pending") ? "unpaid"
             : future.length === 0 ? "finished"
             : "enrolled";
@@ -257,11 +266,18 @@ export function useMyTerms(userId: string | null | undefined, enabled: boolean) 
               creditDays: r.terms?.credit_valid_days ?? 365,
             },
             outcome: outcomeOf(r.ids ?? [r.id], withdrawalByEnrolment),
+            sessions: r.bookings
+              .filter((b) => b.activity_sessions)
+              .map((b) => ({ startsAt: b.activity_sessions!.starts_at, cancelled: b.status === "cancelled" }))
+              .sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
+            paidOnce: r.price_cents === 0 || r.bookings.some((b) => b.payment_status === "paid"),
           };
         })
-        // Withdrawn before it started, or an abandoned checkout that expired: nothing to show.
-        // (A withdrawal under the vendor's policy stays, so the family can see what they get back.)
-        .filter((t) => t.status !== "withdrawn" || t.attended > 0 || t.outcome != null),
+        // An abandoned checkout that expired (never paid): nothing to show. A place that was paid for
+        // and then withdrawn, by the family or the provider, stays: it is listed under Past activities,
+        // Cancelled (sheet 3 Dec, rows 85 and 89), with what they got back.
+        .filter((t) => t.status !== "withdrawn" || t.attended > 0 || t.outcome != null || t.paidOnce)
+        .map(({ paidOnce: _paid, ...t }) => t),
     );
   }, [userId, enabled]);
 
@@ -381,34 +397,190 @@ const STATUS: Record<MyTerm["status"], { label: string; cls: string }> = {
   finished: { label: "Finished", cls: "bg-[#F4EFF0] text-[#697390]" },
 };
 
+/** Every session of one place, opened from its card (sheet 3 Dec, row 90): the dates follow any move
+ *  the provider makes, so this is where a family checks the day of each class. */
+function TermSessions({ t }: { t: MyTerm }) {
+  const [open, setOpen] = useState(false);
+  if (t.sessions.length === 0) return null;
+  const now = Date.now();
+  return (
+    <div className="mt-3">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="text-sm font-black text-[#C90044] underline-offset-2 hover:underline">
+        {open ? "Hide sessions" : `See all ${t.sessions.length} sessions`}
+      </button>
+      {open && (
+        <ul className="mt-2 divide-y divide-[#F4EFF0] rounded-[12px] border border-[#EBE3E5]">
+          {t.sessions.map((x, i) => {
+            const past = Date.parse(x.startsAt) < now;
+            return (
+              <li key={`${x.startsAt}-${i}`} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+                <span className={x.cancelled ? "font-semibold text-[#9aa1b5] line-through" : past ? "font-semibold text-[#697390]" : "font-bold text-[#34406f]"}>
+                  {sgDateTime(x.startsAt)}
+                </span>
+                <span className="text-[11px] font-black text-[#697390]">{x.cancelled ? "Cancelled" : past ? "Done" : ""}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+type CardNote = { text: string; error: boolean };
+
+function TermCard({
+  t, note, busy, confirming, onPay, onAskWithdraw, onWithdraw, onKeep,
+}: {
+  t: MyTerm;
+  note?: CardNote;
+  busy?: boolean;
+  confirming?: boolean;
+  onPay?: () => void;
+  onAskWithdraw?: () => void;
+  onWithdraw?: () => void;
+  onKeep?: () => void;
+}) {
+  const active = t.status === "unpaid" || t.status === "enrolled";
+  return (
+    <div className="rounded-[16px] border border-[#EBE3E5] bg-white p-4 shadow-card">
+      {/* Sheet 3 Dec, row 79: what happened to THIS term (a refused withdrawal, in red) sits on its own card. */}
+      {note && (
+        <p role={note.error ? "alert" : "status"} className={`mb-3 rounded-[10px] px-3 py-2 text-sm font-bold ${note.error ? "bg-[#FDECEC] text-[#B42318]" : "bg-[#F1FBEF] text-palette-greenInk"}`}>
+          {note.text}
+        </p>
+      )}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <a href={t.slug ? `/activity?slug=${encodeURIComponent(t.slug)}` : undefined} className="font-black text-[#34406f] hover:underline">
+            {t.termName}
+          </a>
+          <p className="text-sm font-semibold text-[#59658d]">{t.activityTitle} · {t.childName}</p>
+        </div>
+        <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${STATUS[t.status].cls}`}>{STATUS[t.status].label}</span>
+      </div>
+      {t.slotLabels.length > 0 && (
+        <ul className="mt-3 space-y-1">
+          {t.slotLabels.map((l) => (
+            <li key={l} className="rounded-[10px] border border-[#EBE3E5] bg-[#FAF7F7] px-3 py-1.5 text-sm font-extrabold text-[#34406f]">{l}</li>
+          ))}
+        </ul>
+      )}
+      {t.status !== "withdrawn" && (
+        <>
+          <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+            {[
+              { k: "Done", v: t.attended },
+              { k: "To go", v: t.left },
+              { k: "Total", v: t.total },
+            ].map((c) => (
+              <div key={c.k} className="rounded-[10px] bg-[#FAF7F7] py-2">
+                <div className="text-lg font-black text-[#34406f]">{c.v}</div>
+                <div className="text-[11px] font-bold text-[#697390]">{c.k}</div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#F4EFF0]">
+            <div className="h-full rounded-full bg-[#FA4D8D]" style={{ width: `${t.total ? Math.round((t.attended / t.total) * 100) : 0}%` }} />
+          </div>
+          <p className="mt-3 text-sm font-semibold text-[#59658d]">
+            {t.next ? `Next class ${sgDateTime(t.next)}` : t.last ? `Last class was ${sgDay(t.last)}` : ""}
+          </p>
+        </>
+      )}
+      {t.status === "withdrawn" && (
+        <p className="mt-3 text-sm font-semibold text-[#59658d]">
+          {t.attended > 0 ? `Withdrawn after ${t.attended} of ${t.sessions.length} sessions.` : "Withdrawn before the term started."}
+        </p>
+      )}
+      <TermSessions t={t} />
+      {active && onPay && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {t.status === "unpaid" && (
+            <button type="button" disabled={busy} onClick={onPay} className="rounded-full bg-[#FA4D8D] px-4 py-2 text-sm font-black text-white disabled:opacity-60">
+              Pay ${(t.priceCents / 100).toFixed(2)}
+            </button>
+          )}
+          {t.left > 0 && (!t.withdraw.set || (t.withdraw.allowed && t.attended === 0)) && (
+            <button type="button" disabled={busy} onClick={onAskWithdraw} className="rounded-full border border-[#DCD2D5] px-4 py-2 text-sm font-black text-[#34406f] disabled:opacity-60">
+              Withdraw from term
+            </button>
+          )}
+        </div>
+      )}
+      {/* With a vendor policy (00274) the parent can only withdraw before the term starts; after that,
+          or when the vendor does not allow it, they ask the vendor. */}
+      {t.withdraw.set && active && t.left > 0 && (!t.withdraw.allowed || t.attended > 0) && (
+        <p className="mt-3 text-sm font-semibold text-[#59658d]">
+          {t.attended > 0
+            ? "This term has started, so it can't be withdrawn online. Contact the provider if you need to leave."
+            : "The provider doesn't allow withdrawals from this term online. Contact them if you need to leave."}
+        </p>
+      )}
+      {t.outcome && outcomeText(t.outcome) && (
+        <p className="mt-3 rounded-[10px] bg-[#EDF7FD] px-3 py-2 text-sm font-bold text-[#34406f]">{outcomeText(t.outcome)}</p>
+      )}
+      {confirming && (
+        <div className="mt-3 rounded-[12px] border border-[#F3C2D3] bg-[#FFF5F8] p-3">
+          <p className="text-sm font-bold text-[#34406f]">
+            Withdraw {t.childName} from {t.termName}?{" "}
+            {t.withdraw.set
+              ? withdrawalNotice(t.withdraw, null, null)?.text.replace(/^You can withdraw until the term starts\.\s*/, "") ?? ""
+              : t.attended > 0
+                ? "The term has started, so there's no refund for the sessions you leave."
+                : "Their upcoming sessions are cancelled under the provider's cancellation policy."}{" "}
+            {t.slotLabels.length > 1 ? "This withdraws all of their weekly slots. " : ""}
+            {t.withdraw.set ? "All their upcoming sessions are cancelled." : "Sessions inside the cancellation window stay booked."}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" disabled={busy} onClick={onWithdraw} className="rounded-full bg-[#C90044] px-4 py-1.5 text-sm font-black text-white disabled:opacity-60">
+              Withdraw
+            </button>
+            <button type="button" onClick={onKeep} className="rounded-full border border-[#DCD2D5] px-4 py-1.5 text-sm font-black text-[#34406f]">
+              Keep
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Terms on the Bookings tab. A withdrawn place is not here: it is under Past activities, Cancelled. */
 export function MyTermsList({ terms, waiting = [], onChanged }: { terms: MyTerm[]; waiting?: MyTermWait[]; onChanged: () => void }) {
   const [confirm, setConfirm] = useState<MyTerm | null>(null);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [notes, setNotes] = useState<Record<string, CardNote>>({});
+  const [done, setDone] = useState<string | null>(null);
+  const shown = terms.filter((t) => t.status !== "withdrawn");
 
-  if (terms.length === 0 && waiting.length === 0) return null;
+  if (shown.length === 0 && waiting.length === 0 && !done) return null;
+
+  const noteOn = (t: MyTerm, note: CardNote | null) =>
+    setNotes((n) => { const next = { ...n }; if (note) next[t.id] = note; else delete next[t.id]; return next; });
 
   async function withdraw(t: MyTerm) {
     setBusy(true);
-    setErr(null);
+    noteOn(t, null);
     const { data, error } = await termsDb.rpc("withdraw_from_term", { p_enrolment_id: t.id });
     setBusy(false);
-    if (error) { setErr(cleanRpcErrorMessage(error)); return; }
     setConfirm(null);
-    setErr(`${t.childName} has been withdrawn. ${Number(data)} upcoming session${Number(data) === 1 ? "" : "s"} cancelled.`);
+    if (error) { noteOn(t, { text: cleanRpcErrorMessage(error), error: true }); return; }
+    // The card moves to Past activities, so the confirmation stays here, above the list.
+    setDone(`${t.childName} has been withdrawn from ${t.termName}. ${Number(data)} upcoming session${Number(data) === 1 ? "" : "s"} cancelled. You'll find it under Past activities.`);
     onChanged();
   }
 
   async function pay(t: MyTerm) {
     setBusy(true);
-    setErr(null);
+    noteOn(t, null);
     try {
       // Any credit with this vendor pays first, as it does by default when enrolling.
       const { url } = await apiPost<{ url?: string }>("/api/terms/checkout", { group_id: t.groupId, use_credit: true });
       if (url) { window.location.href = url; return; }
     } catch (e) {
       // The server says why it refused (e.g. a sibling discount not yet earned).
-      setErr(e instanceof ApiError ? e.message : "Could not start payment — please try again.");
+      noteOn(t, { text: e instanceof ApiError ? e.message : "Could not start payment — please try again.", error: true });
     }
     setBusy(false);
   }
@@ -416,100 +588,37 @@ export function MyTermsList({ terms, waiting = [], onChanged }: { terms: MyTerm[
   return (
     <section className="mb-6">
       <h2 className="mb-3 text-[19px] font-black">Terms</h2>
-      {err && <p className="mb-3 rounded-[10px] bg-[#FAF7F7] px-4 py-2.5 text-sm font-bold text-[#59658d]">{err}</p>}
+      {done && <p role="status" className="mb-3 rounded-[10px] bg-[#F1FBEF] px-4 py-2.5 text-sm font-bold text-palette-greenInk">{done}</p>}
       {waiting.length > 0 && (
-        <div className={terms.length > 0 ? "mb-3" : ""}>
+        <div className={shown.length > 0 ? "mb-3" : ""}>
           <TermWaitCards waiting={waiting} onChanged={onChanged} />
         </div>
       )}
       <div className="space-y-3">
-        {terms.map((t) => (
-          <div key={t.id} className="rounded-[16px] border border-[#EBE3E5] bg-white p-4 shadow-card">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <a href={t.slug ? `/activity?slug=${encodeURIComponent(t.slug)}` : undefined} className="font-black text-[#34406f] hover:underline">
-                  {t.termName}
-                </a>
-                <p className="text-sm font-semibold text-[#59658d]">{t.activityTitle} · {t.childName}</p>
-              </div>
-              <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${STATUS[t.status].cls}`}>{STATUS[t.status].label}</span>
-            </div>
-            {t.slotLabels.length > 0 && (
-              <ul className="mt-3 space-y-1">
-                {t.slotLabels.map((l) => (
-                  <li key={l} className="rounded-[10px] border border-[#EBE3E5] bg-[#FAF7F7] px-3 py-1.5 text-sm font-extrabold text-[#34406f]">{l}</li>
-                ))}
-              </ul>
-            )}
-            <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-              {[
-                { k: "Done", v: t.attended },
-                { k: "To go", v: t.left },
-                { k: "Total", v: t.total },
-              ].map((c) => (
-                <div key={c.k} className="rounded-[10px] bg-[#FAF7F7] py-2">
-                  <div className="text-lg font-black text-[#34406f]">{c.v}</div>
-                  <div className="text-[11px] font-bold text-[#697390]">{c.k}</div>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#F4EFF0]">
-              <div className="h-full rounded-full bg-[#FA4D8D]" style={{ width: `${t.total ? Math.round((t.attended / t.total) * 100) : 0}%` }} />
-            </div>
-            <p className="mt-3 text-sm font-semibold text-[#59658d]">
-              {t.next ? `Next class ${sgDateTime(t.next)}` : t.last ? `Last class was ${sgDay(t.last)}` : ""}
-            </p>
-            {(t.status === "unpaid" || t.status === "enrolled") && (
-              <div className="mt-3 flex flex-wrap gap-2">
-                {t.status === "unpaid" && (
-                  <button type="button" disabled={busy} onClick={() => pay(t)} className="rounded-full bg-[#FA4D8D] px-4 py-2 text-sm font-black text-white disabled:opacity-60">
-                    Pay ${(t.priceCents / 100).toFixed(2)}
-                  </button>
-                )}
-                {t.left > 0 && (!t.withdraw.set || (t.withdraw.allowed && t.attended === 0)) && (
-                  <button type="button" disabled={busy} onClick={() => setConfirm(t)} className="rounded-full border border-[#DCD2D5] px-4 py-2 text-sm font-black text-[#34406f] disabled:opacity-60">
-                    Withdraw from term
-                  </button>
-                )}
-              </div>
-            )}
-            {/* With a vendor policy (00274) the parent can only withdraw before the term starts; after that,
-                or when the vendor does not allow it, they ask the vendor. */}
-            {t.withdraw.set && (t.status === "unpaid" || t.status === "enrolled") && t.left > 0 && (!t.withdraw.allowed || t.attended > 0) && (
-              <p className="mt-3 text-sm font-semibold text-[#59658d]">
-                {t.attended > 0
-                  ? "This term has started, so it can't be withdrawn online. Contact the provider if you need to leave."
-                  : "The provider doesn't allow withdrawals from this term online. Contact them if you need to leave."}
-              </p>
-            )}
-            {t.outcome && (
-              <p className="mt-3 rounded-[10px] bg-[#EDF7FD] px-3 py-2 text-sm font-bold text-[#34406f]">{outcomeText(t.outcome)}</p>
-            )}
-            {confirm?.id === t.id && (
-              <div className="mt-3 rounded-[12px] border border-[#F3C2D3] bg-[#FFF5F8] p-3">
-                <p className="text-sm font-bold text-[#34406f]">
-                  Withdraw {t.childName} from {t.termName}?{" "}
-                  {t.withdraw.set
-                    ? withdrawalNotice(t.withdraw, null, null)?.text.replace(/^You can withdraw until the term starts\.\s*/, "") ?? ""
-                    : t.attended > 0
-                      ? "The term has started, so there's no refund for the sessions you leave."
-                      : "Their upcoming sessions are cancelled under the provider's cancellation policy."}{" "}
-                  {t.slotLabels.length > 1 ? "This withdraws all of their weekly slots. " : ""}
-                  {t.withdraw.set ? "All their upcoming sessions are cancelled." : "Sessions inside the cancellation window stay booked."}
-                </p>
-                <div className="mt-2 flex gap-2">
-                  <button type="button" disabled={busy} onClick={() => withdraw(t)} className="rounded-full bg-[#C90044] px-4 py-1.5 text-sm font-black text-white disabled:opacity-60">
-                    Withdraw
-                  </button>
-                  <button type="button" onClick={() => setConfirm(null)} className="rounded-full border border-[#DCD2D5] px-4 py-1.5 text-sm font-black text-[#34406f]">
-                    Keep
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+        {shown.map((t) => (
+          <TermCard
+            key={t.id}
+            t={t}
+            note={notes[t.id]}
+            busy={busy}
+            confirming={confirm?.id === t.id}
+            onPay={() => pay(t)}
+            onAskWithdraw={() => { noteOn(t, null); setConfirm(t); }}
+            onWithdraw={() => withdraw(t)}
+            onKeep={() => setConfirm(null)}
+          />
         ))}
       </div>
     </section>
+  );
+}
+
+/** Withdrawn terms, under Past activities with the cancelled sessions (sheet 3 Dec, rows 85 and 89). */
+export function CancelledTerms({ terms }: { terms: MyTerm[] }) {
+  if (terms.length === 0) return null;
+  return (
+    <div className="space-y-3">
+      {terms.map((t) => <TermCard key={t.id} t={t} />)}
+    </div>
   );
 }
