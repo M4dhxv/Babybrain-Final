@@ -54,7 +54,7 @@ type Kind = 'enquiry' | 'class' | 'other';
 
 function kindOf(channel: StreamChannel): Kind {
   const data = channel.data as { bb_kind?: string; bb_parent_id?: string } | undefined;
-  if (data?.bb_kind === 'session' || (channel.id ?? '').startsWith('class-')) return 'class';
+  if (data?.bb_kind === 'session' || data?.bb_kind === 'term' || (channel.id ?? '').startsWith('class-')) return 'class';
   if (data?.bb_parent_id) return 'enquiry';
   return 'other';
 }

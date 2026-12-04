@@ -761,8 +761,10 @@ const T: Record<string, Template> = {
       (d.reason === 'waitlist_race'
         ? p(`Someone else claimed the spot on ${bold(str(d, 'activity_name') ?? 'the session')} a moment before your payment went through. Your payment has been turned into a make-up token for ${bold(str(d, 'provider_name') ?? 'the provider')}, so you haven’t lost anything. It doesn’t expire, and you’re still on the waitlist.`)
         : d.manual
-        ? p(`${bold(str(d, 'provider_name') ?? 'Your provider')} has issued you ${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of ' : 'a '}make-up token${str(d, 'activity_name') ? ` for ${bold(str(d, 'activity_name') as string)}` : ''}. ${str(d, 'expires_on') ? `Use it before ${bold(str(d, 'expires_on') as string)}.` : 'It doesn’t expire.'}`)
-        : p(`Your cancelled booking for ${bold(str(d, 'activity_name') ?? 'a session')} is now ${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of ' : ''}make-up token with ${bold(str(d, 'provider_name') ?? 'the provider')}. It doesn’t expire.`)) +
+        ? p(`${bold(str(d, 'provider_name') ?? 'Your provider')} has issued you ${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of ' : 'a '}make-up token${str(d, 'activity_name') ? ` for ${bold(str(d, 'activity_name') as string)}` : ''}. ${str(d, 'expires_on') ? `Use it before ${bold(str(d, 'expires_on') as string)}.` : 'It has no expiry date. If the provider sets one, we’ll email you.'}`)
+        // Sheet 4 Dec, row 74 (00288): a provider can now set an expiry on an automatic token later (the
+        // family is emailed the date), so this no longer promises it never expires.
+        : p(`Your cancelled booking for ${bold(str(d, 'activity_name') ?? 'a session')} is now ${tokenAmount(d) ? bold(tokenAmount(d) as string) + ' of ' : ''}make-up token with ${bold(str(d, 'provider_name') ?? 'the provider')}. ${str(d, 'expires_on') ? `Use it before ${bold(str(d, 'expires_on') as string)}.` : 'It has no expiry date. If the provider sets one, we’ll email you.'}`)) +
       // A make-up token is a balance with that provider (00276): it pays for anything they offer, with the card covering any difference.
       p('You can use it on any session, pack or extra people with them. If it doesn’t cover everything, you only pay the difference.') +
       p(`${link(ctx, str(d, 'url') ?? '/profile?tab=makeup', 'Book with your make-up token')} whenever suits you.`) +
@@ -1084,6 +1086,21 @@ const T: Record<string, Template> = {
         : '') +
       p(`If you can take more, would you like to ${link(ctx, capacityUrl, 'increase the capacity for this session')}? Everyone on the waitlist is told straight away that a place is available, and whoever books first gets it.`) +
       p('If you are having any issues extending your capacity, please don’t hesitate to reach out for support.') +
+      sign);
+  },
+
+  // 00288 (sheet 4 Dec, row 70): one email for a whole term enrolment, listing every date, instead of a
+  // "You've received a booking" for its first session.
+  provider_term_enrolled: (d, ctx) => {
+    const term = str(d, 'term_name') ?? 'your term';
+    const child = str(d, 'child_name');
+    const parent = str(d, 'parent_name');
+    const dates = Array.isArray(d.dates) ? (d.dates as unknown[]).map(String) : [];
+    return wrap(ctx, `${child ? `${child} has` : 'A child has'} enrolled in ${term} 👶🧠`,
+      p(greet(ctx.recipientName)) +
+      p(`${child ? bold(child) : 'A child'}${parent ? ` (${esc(parent)}'s family)` : ''} has enrolled in ${bold(term)}${str(d, 'activity_name') ? ` (${esc(str(d, 'activity_name')!)})` : ''}, with bookings for these dates:`) +
+      (dates.length ? p(dates.map((x) => esc(x)).join('<br/>')) : '') +
+      p(`You can see everyone enrolled on ${link(ctx, str(d, 'url') ?? '/vendor/#/term-enrolments', 'Term enrolments')}.`) +
       sign);
   },
 

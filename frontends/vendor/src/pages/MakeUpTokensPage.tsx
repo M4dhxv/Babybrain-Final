@@ -35,6 +35,11 @@ type Token = {
   /** 00276: a token is money. What it was issued for and what is left, in cents. */
   amount_cents: number;
   balance_cents: number;
+  /** 00288: where it came from, when that isn't a plain cancelled class. Absent on a database without 00288. */
+  origin_kind?: 'term_withdrawal' | 'term_session' | 'payment' | null;
+  origin_term_name?: string | null;
+  /** 00288: made from the parent's own card payment, so its expiry can't be set. */
+  expiry_locked?: boolean;
 };
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -162,7 +167,7 @@ export default function MakeUpTokensPage() {
       <div className="flex items-center justify-between px-4 py-5 sm:px-8">
         <div className="w-full text-center sm:w-auto sm:text-left">
           <h1 className="text-2xl font-bold text-gray-900">Make-up tokens</h1>
-          <p className="text-sm text-gray-500 mt-1">Make-up tokens are money a family has with you. They can spend it on anything you offer (a session, a pack, extra people) and pay any difference by card. Tokens marked Automatic were given when a booking was cancelled.</p>
+          <p className="text-sm text-gray-500 mt-1">Make-up tokens are money a family has with you. They can spend it on anything you offer (a session, a pack, extra people) and pay any difference by card. Tokens marked Automatic were given when a booking was cancelled or a family withdrew from a term. You can set or change the expiry of any token that hasn't been spent.</p>
         </div>
       </div>
 
@@ -209,8 +214,11 @@ export default function MakeUpTokensPage() {
               <div>Family</div><div>Original session</div><div>Worth</div><div>Status</div><div>Issued</div><div>Expires</div>
             </div>
             {visible.map((t) => {
-              // An automatic token is the family's replacement for a cancelled booking and is promised not to expire.
-              const editable = canManage && t.status !== 'redeemed' && !t.auto_issued;
+              // Sheet 4 Dec, rows 69/72/74 (00288): any unspent token's expiry can be set, automatic ones too,
+              // except a token made from the family's own card payment. A database without 00288 doesn't say
+              // which those are, so there the old rule stays (automatic tokens can't be changed).
+              const has288 = t.expiry_locked !== undefined;
+              const editable = canManage && t.status !== 'redeemed' && (has288 ? !t.expiry_locked : !t.auto_issued);
               return (
                 <div key={t.token_id} id={`dl-${t.token_id}`} className={cn('transition-all duration-500', highlightId === t.token_id && 'bg-pink-50 ring-2 ring-inset ring-[#FA4D8D]')}>
                   <div className={cn(TOKEN_COLS, 'px-5 py-3 border-t border-gray-100 items-center')}>
@@ -224,7 +232,15 @@ export default function MakeUpTokensPage() {
                     </div>
                     <div className="min-w-0 text-sm text-gray-700 break-words">
                       {t.origin_activity_title ?? <span className="text-gray-400">—</span>}
-                      {t.origin_session_at && <div className="text-xs text-gray-500">{fmtDate(t.origin_session_at)}</div>}
+                      {t.origin_kind === 'term_withdrawal' ? (
+                        <div className="text-xs text-gray-500">Withdrew from {t.origin_term_name ?? 'a term'}</div>
+                      ) : (
+                        <>
+                          {t.origin_term_name && <div className="text-xs text-gray-500">{t.origin_term_name}</div>}
+                          {t.origin_session_at && <div className="text-xs text-gray-500">{fmtDate(t.origin_session_at)}</div>}
+                        </>
+                      )}
+                      {t.origin_kind === 'payment' && <div className="text-xs text-gray-500">From the family's payment</div>}
                     </div>
                     <div className="text-sm text-gray-900">
                       {t.amount_cents <= 0 ? <span className="text-gray-400">—</span> : dollars(t.amount_cents)}
@@ -245,7 +261,9 @@ export default function MakeUpTokensPage() {
                           <Pencil className="h-3 w-3 flex-shrink-0" />
                         </button>
                       ) : (
-                        t.expires_at ? fmtDate(t.expires_at) : '—'
+                        <span title={t.expiry_locked ? "Made from the family's own payment, so it doesn't expire." : undefined}>
+                          {t.expires_at ? fmtDate(t.expires_at) : t.expiry_locked ? 'Never' : '—'}
+                        </span>
                       )}
                     </div>
                   </div>

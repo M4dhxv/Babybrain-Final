@@ -124,9 +124,9 @@ export async function POST(request: Request) {
     }
   }
 
-  // ---- Class group chat (class-* / session-*) → notify members, throttled ----
+  // ---- Class group chat (class-* / session-* / term-*) → notify members, throttled ----
   const channelId = event.channel_id;
-  if (channelId && (channelId.startsWith('class-') || channelId.startsWith('session-'))) {
+  if (channelId && (channelId.startsWith('class-') || channelId.startsWith('session-') || channelId.startsWith('term-'))) {
     const senderId = event.user?.id;
     const members = (event.members ?? [])
       .map((m) => m.user_id ?? m.user?.id)

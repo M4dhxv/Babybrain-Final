@@ -26,6 +26,9 @@ export const classChannelId = (activityId: string) => `class-${channelHash(activ
 /** Group chat id for a single session/slot. Deterministic + idempotent. */
 export const sessionChannelId = (sessionId: string) => `session-${channelHash(sessionId)}`;
 
+/** Group chat id for everyone enrolled in a term (sheet 4 Dec, row 75). Deterministic + idempotent. */
+export const termChannelId = (termId: string) => `term-${channelHash(termId)}`;
+
 /** Stream "team"/member id for a provider (so all staff share the channel). */
 export const providerTeamUserId = (providerId: string) => `provider-${providerId}`;
 

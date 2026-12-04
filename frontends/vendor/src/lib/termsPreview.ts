@@ -1336,3 +1336,25 @@ export async function markTermRefund(withdrawalId: string, feeDollars: number, n
   });
   if (error) throw error;
 }
+
+// ---- Adding a family by hand (00288, sheet 4 Dec row 76) ----
+
+export type FoundParent = { parentId: string; parentName: string | null; children: { id: string; name: string; dob: string | null }[] };
+
+/** The parent whose account email is exactly `email` (any case), with their children, or null. */
+export async function findParentByEmail(providerId: string, email: string): Promise<FoundParent | null> {
+  const { data, error } = await db.rpc('vendor_find_parent', { p_provider: providerId, p_email: email.trim() });
+  if (error) throw error;
+  const r = ((data ?? []) as { parent_id: string; parent_name: string | null; children: FoundParent['children'] }[])[0];
+  return r ? { parentId: r.parent_id, parentName: r.parent_name, children: r.children ?? [] } : null;
+}
+
+/**
+ * Enrol a family in a whole term: one slot, or one slot from each group. `paid` true: paid outside
+ * BabyBrain, enrolled now. false: the parent is emailed a link to enrol and pay (even when full).
+ */
+export async function vendorEnrolInTerm(slotIds: string[], parentId: string, childId: string | null, paid: boolean): Promise<'enrolled' | 'offered'> {
+  const { data, error } = await db.rpc('vendor_enrol_in_term', { p_slot_ids: slotIds, p_parent_id: parentId, p_child_id: childId, p_paid: paid });
+  if (error) throw error;
+  return data as 'enrolled' | 'offered';
+}

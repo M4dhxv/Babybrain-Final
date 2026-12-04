@@ -23,6 +23,7 @@ import {
   Wallet,
   LogOut,
   CalendarClock,
+  Users,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useUnreadMessages } from '@/lib/chat';
@@ -42,6 +43,8 @@ const sidebarItems = [
   { icon: CalendarDays, label: 'Activities', path: '/activities' },
   { icon: CalendarRange, label: 'Schedule', path: '/schedule' },
   { icon: CalendarCheck, label: 'Bookings', path: '/bookings' },
+  // Sheet 4 Dec, row 68: a term's enrolments are bookings, so they have their own tab (not Manage schedule).
+  { icon: Users, label: 'Term enrolments', path: '/term-enrolments' },
   { icon: Package, label: 'Packages', path: '/packages' },
   { icon: Gift, label: 'Make-up tokens', path: '/make-up-tokens' },
   // Monthly billing (00268) is behind the same kind of preview flag as terms.
