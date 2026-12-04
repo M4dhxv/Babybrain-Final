@@ -36,7 +36,7 @@ type Token = {
   amount_cents: number;
   balance_cents: number;
   /** 00288: where it came from, when that isn't a plain cancelled class. Absent on a database without 00288. */
-  origin_kind?: 'term_withdrawal' | 'term_session' | 'payment' | null;
+  origin_kind?: 'term_withdrawal' | 'term_whole' | 'term_session' | 'payment' | null;
   origin_term_name?: string | null;
   /** 00288: made from the parent's own card payment, so its expiry can't be set. */
   expiry_locked?: boolean;
@@ -234,6 +234,9 @@ export default function MakeUpTokensPage() {
                       {t.origin_activity_title ?? <span className="text-gray-400">—</span>}
                       {t.origin_kind === 'term_withdrawal' ? (
                         <div className="text-xs text-gray-500">Withdrew from {t.origin_term_name ?? 'a term'}</div>
+                      ) : t.origin_kind === 'term_whole' ? (
+                        // 00290: the credit for several sessions of one place cancelled together, as one token.
+                        <div className="text-xs text-gray-500">{t.origin_term_name ?? 'Term'} · whole term</div>
                       ) : (
                         <>
                           {t.origin_term_name && <div className="text-xs text-gray-500">{t.origin_term_name}</div>}

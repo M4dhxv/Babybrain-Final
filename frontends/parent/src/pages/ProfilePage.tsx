@@ -40,6 +40,7 @@ import { useAuth } from "../auth/AuthProvider";
 import { sessionWordingTitle, sessionWordingBody } from "../lib/notificationWording";
 import { useUnreadMessages } from "../lib/chat";
 import { supabase } from "../lib/supabase";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { cacheFetch, cacheInvalidate } from "../lib/queryCache";
 import { sessionCacheGet, sessionCacheSet, sessionCacheInvalidate } from "../lib/sessionCache";
 import { apiGet, apiPost } from "../lib/api";
@@ -433,6 +434,8 @@ function NotificationRow({ n }: { n: NotifItem }) {
   return <div className={cardClass}>{body}</div>;
 }
 type TokenItem = { id: string; status: string; amountCents: number; balanceCents: number; provider: string; activityTitle: string | null; created_at: string; expires_at: string | null; originSlug: string | null; childId: string | null;
+  /** 00290: the credit for a whole term's cancelled sessions, held as one token: the term's name. */
+  wholeTermName?: string | null;
   /** Where a token with no origin class can be spent: that provider's bookable classes. */
   redeemOptions: { slug: string; title: string }[] };
 type PackageItem = { id: string; name: string; provider: string; total: number; remaining: number; status: string; expiresAt: string | null; bookHref: string };
@@ -1230,6 +1233,7 @@ function TokenRow({ t }: { t: TokenItem }) {
         <div className="min-w-0 flex-1">
           <h3 className="truncate font-black">{t.activityTitle ?? t.provider}</h3>
           {t.activityTitle && <p className="truncate text-sm font-bold text-[#3f4b78]">{t.provider}</p>}
+          {t.wholeTermName && <p className="truncate text-sm font-bold text-[#3f4b78]">{t.wholeTermName} · whole term</p>}
           <p className="text-sm font-semibold text-[#59658d]">Issued {sgDay(t.created_at)}</p>
           {/* What it is worth (00276): a token is money, not one booking. */}
           <p className="text-sm font-black text-[#3f4b78]">
@@ -2464,12 +2468,17 @@ export default function ProfilePage() {
     });
 
     (async () => {
+      const tokenCols = "id, status, amount_cents, balance_cents, created_at, expires_at, origin_booking_id, child_id, provider_id, providers(business_name)";
       const data = await cacheFetch(`profile:tokens:${uid}`, PROFILE_FRESH_MS, () =>
-        supabase
+        (supabase as unknown as SupabaseClient)
           .from("make_up_tokens")
-          .select("id, status, amount_cents, balance_cents, created_at, expires_at, origin_booking_id, child_id, provider_id, providers(business_name)")
+          // 00290: a whole-term token names its term. A database without 00290 has no such column: read without it.
+          .select(`${tokenCols}, term_enrolment_id, term_enrolments(terms(name))`)
           .order("created_at", { ascending: false })
           .limit(100)
+          .then((r) => r.error
+            ? (supabase as unknown as SupabaseClient).from("make_up_tokens").select(tokenCols).order("created_at", { ascending: false }).limit(100)
+            : r)
           .then(({ data }) => data ?? [])
       );
       const rows = data as unknown as Array<{
@@ -2483,6 +2492,8 @@ export default function ProfilePage() {
         child_id: string | null;
         provider_id: string;
         providers: { business_name: string } | null;
+        term_enrolment_id?: string | null;
+        term_enrolments?: { terms: { name: string } | null } | null;
       }>;
       // Resolve the origin class from its booking — the slug so "Redeem" can
       // link to the booking page, the title so the card can lead with the
@@ -2557,6 +2568,7 @@ export default function ProfilePage() {
             activityTitle: origin?.title ?? null,
             childId: r.child_id,
             originSlug: liveOriginSlug(r),
+            wholeTermName: r.term_enrolment_id ? r.term_enrolments?.terms?.name ?? "the term" : null,
           };
         })
       );

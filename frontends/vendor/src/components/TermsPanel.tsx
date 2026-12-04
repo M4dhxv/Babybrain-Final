@@ -17,8 +17,8 @@ import {
   saveTerm, slotDates, slotLabel, slotPatternDates, slotPrice, slotsClash, swapTermSlot, termStatus, useTerms, MAX_TERM_SESSIONS, MAX_TERM_WEEKS,
   fetchTermRoster, fetchTermSlotStats, nextTermFrom, openReenrolment, publicHolidaysIn, vendorWithdraw, SG_PUBLIC_HOLIDAYS,
   fetchTermWaitlist, fetchTermWaitlistCounts, offerSessionPlace, offerTermPlace, removeFromTermWaitlist, tellTermWaitlist,
-  fetchTermWithdrawals, markTermRefund, slotOffersProblem, withdrawalNotice,
-  type TermWithdrawal,
+  fetchTermWithdrawals, fetchOtherWithdrawals, markTermRefund, slotOffersProblem, withdrawalNotice,
+  type OtherWithdrawal, type TermWithdrawal,
   type RosterRow, type SlotMode, type SlotStats, type Term, type TermSlot, type TermStatusKey, type TermWaitCount, type TermWaitRow, type WithdrawMode,
 } from '@/lib/termsPreview';
 import { familyLanes, keepFamilyTotal, sessionsPerSlot } from '@/lib/termSessions';
@@ -299,22 +299,30 @@ function GroupOffers({
 }
 
 /**
- * Families who withdrew from this activity's terms under their policy (00274). A money refund is
- * processed by hand outside BabyBrain (in Stripe), then recorded here with the fee Stripe kept: the
- * family is told they were refunded the rest. Nothing here moves money.
+ * Families who left this activity's terms. Withdrawals under the term's policy (00274) have their own
+ * record: a money refund is processed by hand outside BabyBrain (in Stripe), then recorded here with the
+ * fee Stripe kept, and the family is told they were refunded the rest. Nothing here moves money.
+ * Withdrawals by the provider (the roster's Withdraw) and by a family on a term with no policy have no
+ * record, so they are worked out from the cancelled sessions (issues 4 Dec).
  */
 export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: string[]; showEmpty?: boolean }) {
   const [rows, setRows] = useState<TermWithdrawal[] | null>(null);
+  const [others, setOthers] = useState<OtherWithdrawal[]>([]);
   const [fees, setFees] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const key = termIds.join(',');
   const load = () => {
-    fetchTermWithdrawals(termIds).then(setRows).catch(() => setRows([]));
+    fetchTermWithdrawals(termIds)
+      .catch(() => [] as TermWithdrawal[])
+      .then(async (r) => {
+        setRows(r);
+        setOthers(await fetchOtherWithdrawals(termIds, new Set(r.map((x) => x.enrolmentId))).catch(() => []));
+      });
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(load, [key]);
 
-  if (!rows || rows.length === 0) {
+  if (!rows || (rows.length === 0 && others.length === 0)) {
     if (!showEmpty) return null;
     return (
       <section className="rounded-2xl border border-gray-200 bg-white p-5">
@@ -355,7 +363,7 @@ export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: strin
       <p className={cn('mt-0.5', hintCls)}>
         {due.length > 0
           ? 'Families who left a term before it started. Refund money by hand in Stripe, then mark it refunded below so they are told.'
-          : 'Families who left a term before it started, and what they got back.'}
+          : 'Families who left a term, and what they got back.'}
       </p>
       {due.length > 0 && (
         <div className="mt-4 space-y-3">
@@ -380,12 +388,21 @@ export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: strin
           ))}
         </div>
       )}
-      {rest.length > 0 && (
+      {(rest.length > 0 || others.length > 0) && (
         <ul className="mt-4 divide-y divide-gray-100 text-[14px]">
           {rest.slice(0, showEmpty ? rest.length : 8).map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span className="font-semibold text-gray-800">{r.childName ?? 'A child'} · {r.termName}</span>
               <span className="text-gray-600">{label(r)}</span>
+            </li>
+          ))}
+          {others.map((o) => (
+            <li key={o.key} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span className="font-semibold text-gray-800">
+                {o.childName ?? 'A child'} · {o.termName}
+                <span className="ml-2 font-normal text-gray-500">{o.byProvider ? 'Withdrawn by you' : 'Withdrew'} · {o.sessionsCancelled} of {o.sessionsTotal} sessions cancelled</span>
+              </span>
+              <span className="text-gray-600">{o.creditCents > 0 ? `${usd(o.creditCents / 100)} back as make-up credit` : 'No refund'}</span>
             </li>
           ))}
         </ul>
