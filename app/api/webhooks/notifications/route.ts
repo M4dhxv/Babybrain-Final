@@ -54,6 +54,7 @@ function pushActions(type: string): { action: string; title: string }[] | undefi
   if (type === 'monthly_invoice_issued' || type === 'monthly_invoice_reminder' || type === 'monthly_invoice_overdue') return [{ action: 'open', title: 'Pay now' }];
   if (type === 'provider_monthly_invoice_overdue') return [{ action: 'open', title: 'View invoices' }];
   if (type === 'provider_term_waitlist_joined') return [{ action: 'open', title: 'View waitlist' }];
+  if (type === 'provider_term_enrolled') return [{ action: 'open', title: 'View enrolments' }];
   if (type === 'provider_waitlist_joined') return [{ action: 'open', title: 'View waitlist' }];
   if (type.startsWith('booking_') || type === 'session_rescheduled' || type === 'class_cancelled' || type === 'provider_booking_received') {
     return [{ action: 'open', title: 'View booking' }];

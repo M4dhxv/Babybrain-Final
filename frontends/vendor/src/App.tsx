@@ -30,6 +30,7 @@ const SchedulePage = lazyRoute(() => import('./pages/SchedulePage'), 'SchedulePa
 const BookingsPage = lazyRoute(() => import('./pages/BookingsPage'), 'BookingsPage');
 const PackagesPage = lazyRoute(() => import('./pages/PackagesPage'), 'PackagesPage');
 const MakeUpTokensPage = lazyRoute(() => import('./pages/MakeUpTokensPage'), 'MakeUpTokensPage');
+const TermEnrolmentsPage = lazyRoute(() => import('./pages/TermEnrolmentsPage'), 'TermEnrolmentsPage');
 const MonthlyBillingPage = lazyRoute(() => import('./pages/MonthlyBillingPage'), 'MonthlyBillingPage');
 const InsightsPage = lazyRoute(() => import('@/pages/InsightsPage'), 'InsightsPage');
 const MessagesPage = lazyRoute(() => import('./pages/MessagesPage'), 'MessagesPage');
@@ -138,6 +139,7 @@ function App() {
                 <Route path="/bookings" element={<BookingsPage />} />
                 <Route path="/packages" element={<PackagesPage />} />
                 <Route path="/make-up-tokens" element={<MakeUpTokensPage />} />
+                <Route path="/term-enrolments" element={<TermEnrolmentsPage />} />
                 {/* Monthly billing is not launched: production sends the old link to the dashboard. */}
                 <Route path="/monthly-billing" element={monthlyPreviewEnabled() ? <MonthlyBillingPage /> : <Navigate to="/dashboard" replace />} />
                 <Route path="/messages" element={<MessagesPage />} />

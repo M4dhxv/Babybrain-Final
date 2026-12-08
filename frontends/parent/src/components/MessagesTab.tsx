@@ -30,7 +30,8 @@ function kindOf(channel: StreamChannel): Kind {
   const data = channel.data as { bb_kind?: string; bb_parent_id?: string } | undefined;
   const id = channel.id ?? "";
   if (id.startsWith("support-")) return "support";
-  if (data?.bb_kind === "session" || id.startsWith("class-")) return "class";
+  // A term's group chat (bb_kind "term", the vendor's "Message families") is a class chat too.
+  if (data?.bb_kind === "session" || data?.bb_kind === "term" || id.startsWith("class-")) return "class";
   if (data?.bb_parent_id) return "enquiry";
   return "other";
 }

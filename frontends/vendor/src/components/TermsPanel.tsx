@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Plus, Trash2, Pencil, CalendarRange, Info, ArrowLeft, Ticket, Check, Users, Copy, Repeat, Hourglass } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -16,8 +17,8 @@ import {
   saveTerm, slotDates, slotLabel, slotPatternDates, slotPrice, slotsClash, swapTermSlot, termStatus, useTerms, MAX_TERM_SESSIONS, MAX_TERM_WEEKS,
   fetchTermRoster, fetchTermSlotStats, nextTermFrom, openReenrolment, publicHolidaysIn, vendorWithdraw, SG_PUBLIC_HOLIDAYS,
   fetchTermWaitlist, fetchTermWaitlistCounts, offerSessionPlace, offerTermPlace, removeFromTermWaitlist, tellTermWaitlist,
-  fetchTermWithdrawals, markTermRefund, slotOffersProblem, withdrawalNotice,
-  type TermWithdrawal,
+  fetchTermWithdrawals, fetchOtherWithdrawals, markTermRefund, slotOffersProblem, withdrawalNotice,
+  type OtherWithdrawal, type TermWithdrawal,
   type RosterRow, type SlotMode, type SlotStats, type Term, type TermSlot, type TermStatusKey, type TermWaitCount, type TermWaitRow, type WithdrawMode,
 } from '@/lib/termsPreview';
 import { familyLanes, keepFamilyTotal, sessionsPerSlot } from '@/lib/termSessions';
@@ -298,22 +299,38 @@ function GroupOffers({
 }
 
 /**
- * Families who withdrew from this activity's terms under their policy (00274). A money refund is
- * processed by hand outside BabyBrain (in Stripe), then recorded here with the fee Stripe kept: the
- * family is told they were refunded the rest. Nothing here moves money.
+ * Families who left this activity's terms. Withdrawals under the term's policy (00274) have their own
+ * record: a money refund is processed by hand outside BabyBrain (in Stripe), then recorded here with the
+ * fee Stripe kept, and the family is told they were refunded the rest. Nothing here moves money.
+ * Withdrawals by the provider (the roster's Withdraw) and by a family on a term with no policy have no
+ * record, so they are worked out from the cancelled sessions (issues 4 Dec).
  */
-function TermWithdrawals({ termIds }: { termIds: string[] }) {
+export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: string[]; showEmpty?: boolean }) {
   const [rows, setRows] = useState<TermWithdrawal[] | null>(null);
+  const [others, setOthers] = useState<OtherWithdrawal[]>([]);
   const [fees, setFees] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const key = termIds.join(',');
   const load = () => {
-    fetchTermWithdrawals(termIds).then(setRows).catch(() => setRows([]));
+    fetchTermWithdrawals(termIds)
+      .catch(() => [] as TermWithdrawal[])
+      .then(async (r) => {
+        setRows(r);
+        setOthers(await fetchOtherWithdrawals(termIds, new Set(r.map((x) => x.enrolmentId))).catch(() => []));
+      });
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(load, [key]);
 
-  if (!rows || rows.length === 0) return null;
+  if (!rows || (rows.length === 0 && others.length === 0)) {
+    if (!showEmpty) return null;
+    return (
+      <section className="rounded-2xl border border-gray-200 bg-white p-5">
+        <h4 className="text-lg font-bold text-gray-900">Withdrawals</h4>
+        <p className={cn('mt-0.5', hintCls)}>{rows ? 'No family has withdrawn from this term.' : 'Loading…'}</p>
+      </section>
+    );
+  }
   const due = rows.filter((r) => r.status === 'refund_due');
   const rest = rows.filter((r) => r.status !== 'refund_due');
   const usd = (n: number) => `SGD ${n.toFixed(2).replace(/\.00$/, '')}`;
@@ -346,7 +363,7 @@ function TermWithdrawals({ termIds }: { termIds: string[] }) {
       <p className={cn('mt-0.5', hintCls)}>
         {due.length > 0
           ? 'Families who left a term before it started. Refund money by hand in Stripe, then mark it refunded below so they are told.'
-          : 'Families who left a term before it started, and what they got back. Credits are issued automatically; nothing to do.'}
+          : 'Families who left a term, and what they got back.'}
       </p>
       {due.length > 0 && (
         <div className="mt-4 space-y-3">
@@ -371,12 +388,21 @@ function TermWithdrawals({ termIds }: { termIds: string[] }) {
           ))}
         </div>
       )}
-      {rest.length > 0 && (
+      {(rest.length > 0 || others.length > 0) && (
         <ul className="mt-4 divide-y divide-gray-100 text-[14px]">
-          {rest.slice(0, 8).map((r) => (
+          {rest.slice(0, showEmpty ? rest.length : 8).map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span className="font-semibold text-gray-800">{r.childName ?? 'A child'} · {r.termName}</span>
               <span className="text-gray-600">{label(r)}</span>
+            </li>
+          ))}
+          {others.map((o) => (
+            <li key={o.key} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span className="font-semibold text-gray-800">
+                {o.childName ?? 'A child'} · {o.termName}
+                <span className="ml-2 font-normal text-gray-500">{o.byProvider ? 'Withdrawn by you' : 'Withdrew'} · {o.sessionsCancelled} of {o.sessionsTotal} sessions cancelled</span>
+              </span>
+              <span className="text-gray-600">{o.creditCents > 0 ? `${usd(o.creditCents / 100)} back as make-up credit` : 'No refund'}</span>
             </li>
           ))}
         </ul>
@@ -438,7 +464,6 @@ export function TermsPanel({
     return (
       <div className="space-y-5">
         {banner}
-        <TermWithdrawals termIds={terms.map((t) => t.id)} />
         <div>
           <h4 className="text-lg font-bold text-gray-900">Terms for {activityTitle}</h4>
           <p className={hintCls}>Parents enrol once and are booked onto every session of that term.</p>
@@ -512,7 +537,7 @@ export function TermsPanel({
                     ))}
                   </div>
                   {t.status === 'published' && (
-                    <PublishedTermTools term={t} hasNext={terms.some((x) => x.previousTermId === t.id)} onCopy={() => setDraft(nextTermFrom(t))} />
+                    <PublishedTermTools place="schedule" term={t} hasNext={terms.some((x) => x.previousTermId === t.id)} onCopy={() => setDraft(nextTermFrom(t))} />
                   )}
                 </div>
               );
@@ -1249,7 +1274,10 @@ function TermForm({
           <>
             <div className="flex flex-wrap items-center gap-3 text-[15px] font-semibold text-gray-800">
               Stop taking enrolments when
-              <NumberInput min="1" className={cn(inputCls, 'w-24 text-center')} value={String(t.minLeft)} onChange={(e) => set({ minLeft: Math.max(1, Number(e.target.value) || 1) })} aria-label={weekly ? 'Weeks left' : 'Sessions left'} />
+              {/* Sheet 4 Dec, row 77: clamping on every keystroke snapped an emptied box back to 1, so the 1
+                  could never be deleted. The box now holds what is typed (empty while editing); leaving it
+                  empty puts 1 back, and saving still stores at least 1. */}
+              <NumberInput min="1" className={cn(inputCls, 'w-24 text-center')} value={t.minLeft > 0 ? String(t.minLeft) : ''} onChange={(e) => set({ minLeft: e.target.value === '' ? 0 : Math.max(0, Math.floor(Number(e.target.value) || 0)) })} onBlur={() => { if (t.minLeft < 1) set({ minLeft: 1 }); }} aria-label={weekly ? 'Weeks left' : 'Sessions left'} />
               {weekly ? 'weeks are left' : flexible ? 'sessions are left in each group' : 'sessions are left'}
             </div>
             <div className="border-t border-gray-100 pt-5">
@@ -1500,7 +1528,7 @@ function TermWaitlistTools({ term }: { term: Term }) {
           <span className="min-w-0 flex-1">
             {c.free_places > 0
               ? `${groupName(c.slot_id)} has ${c.free_places === 1 ? 'a term place' : `${c.free_places} term places`} free and ${c.waiting} waiting. They haven't been told, because the place opened without a family leaving.`
-              : `${groupName(c.slot_id)} is full, with ${c.waiting} waiting for a place. To take them, raise its places under Edit; everyone waiting is told straight away.`}
+              : `${groupName(c.slot_id)} is full, with ${c.waiting} waiting for a place. To take them, raise its places (Activities, Manage schedule, Terms, Edit) and everyone waiting is told straight away, or offer one family a place below.`}
           </span>
           {c.free_places > 0 && (
             <Button
@@ -1554,7 +1582,7 @@ function TermWaitlistTools({ term }: { term: Term }) {
                           })}
                         </div>
                         <div className="mt-1 text-xs text-gray-500">
-                          {[r.parent_name, r.parent_email].filter(Boolean).join(' · ')} · joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}. Told when every slot has a place.
+                          {r.parent_name ? `${r.parent_name} · ` : ''}joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}. Told when every slot has a place.
                         </div>
                       </div>
                       <div className="flex gap-1">
@@ -1604,7 +1632,7 @@ function TermWaitlistTools({ term }: { term: Term }) {
                           </span>
                         </div>
                         <div className="text-xs text-gray-500">
-                          {[r.parent_name, r.parent_email].filter(Boolean).join(' · ')} · joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}
+                          {r.parent_name ? `${r.parent_name} · ` : ''}joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}
                         </div>
                       </div>
                       <div className="flex gap-1">
@@ -1677,13 +1705,18 @@ function TermWaitlistTools({ term }: { term: Term }) {
 }
 
 /**
- * Under a published term: its numbers, who is enrolled (with Withdraw), copying
- * it into the next term, and opening re-enrolment for this term's families.
+ * A published term's numbers and tools. Sheet 4 Dec, row 68: enrolments are bookings, so they live on the
+ * Term enrolments tab (place 'enrolments': who is enrolled, moves, withdrawals, the waitlist, re-enrolment).
+ * Under Manage schedule (place 'schedule') a term shows only its numbers, "Copy to next term" and a link to
+ * its enrolments.
  */
-function PublishedTermTools({ term, hasNext, onCopy }: { term: Term; hasNext: boolean; onCopy: () => void }) {
+export function PublishedTermTools({
+  term, hasNext = true, onCopy, place, version: outerVersion = 0,
+}: { term: Term; hasNext?: boolean; onCopy?: () => void; place: 'schedule' | 'enrolments'; version?: number }) {
+  const navigate = useNavigate();
   const [stats, setStats] = useState<SlotStats[] | null>(null);
   const [roster, setRoster] = useState<RosterRow[] | null>(null);
-  const [showRoster, setShowRoster] = useState(false);
+  const showRoster = place === 'enrolments';
   const [withdrawing, setWithdrawing] = useState<RosterRow | null>(null);
   const [moving, setMoving] = useState<{ row: RosterRow; to: string } | null>(null);
   const [refund, setRefund] = useState<'refund' | 'none'>('refund');
@@ -1696,7 +1729,7 @@ function PublishedTermTools({ term, hasNext, onCopy }: { term: Term; hasNext: bo
     fetchTermSlotStats(term.id).then((s) => { if (!stale) setStats(s); }).catch(() => { if (!stale) setStats([]); });
     if (showRoster) fetchTermRoster(term.id).then((r) => { if (!stale) setRoster(r); }).catch(() => { if (!stale) setRoster([]); });
     return () => { stale = true; };
-  }, [term.id, showRoster, version]);
+  }, [term.id, showRoster, version, outerVersion]);
 
   const total = (k: 'enrolled' | 'unpaid' | 'revenue_cents' | 'one_off_bookings') => (stats ?? []).reduce((n, s) => n + (s[k] ?? 0), 0);
   const placesLeft = (stats ?? []).reduce<number | null>((n, s) => (s.places_left == null ? n : (n ?? 0) + s.places_left), null);
@@ -1806,15 +1839,17 @@ function PublishedTermTools({ term, hasNext, onCopy }: { term: Term; hasNext: bo
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => setShowRoster((v) => !v)} className="h-9 rounded-lg px-3 text-sm font-semibold">
-          <Users className="mr-1.5 h-4 w-4" /> {showRoster ? 'Hide roster' : 'Roster'}
-        </Button>
-        {!hasNext && (
+        {place === 'schedule' && (
+          <Button variant="outline" onClick={() => navigate(`/term-enrolments?term=${term.id}`)} className="h-9 rounded-lg px-3 text-sm font-semibold">
+            <Users className="mr-1.5 h-4 w-4" /> View enrolments
+          </Button>
+        )}
+        {place === 'schedule' && !hasNext && onCopy && (
           <Button variant="outline" onClick={onCopy} className="h-9 rounded-lg px-3 text-sm font-semibold">
             <Copy className="mr-1.5 h-4 w-4" /> Copy to next term
           </Button>
         )}
-        {term.previousTermId && !term.priorityUntil && (
+        {place === 'enrolments' && term.previousTermId && !term.priorityUntil && (
           <Button variant="outline" disabled={busy} onClick={reenrol} className="h-9 rounded-lg px-3 text-sm font-semibold">
             <Repeat className="mr-1.5 h-4 w-4" /> Open re-enrolment (7 days)
           </Button>
@@ -1871,7 +1906,7 @@ function PublishedTermTools({ term, hasNext, onCopy }: { term: Term; hasNext: bo
                         })}
                       </div>
                       <div className="mt-1 text-xs text-gray-500">
-                        {[first.parent_name, first.parent_email].filter(Boolean).join(' · ')} · {money(rows.reduce((n2, r) => n2 + r.price_cents, 0))} · {left} of {rows.reduce((n2, r) => n2 + r.sessions, 0)} sessions left
+                        {first.parent_name ? `${first.parent_name} · ` : ''}{money(rows.reduce((n2, r) => n2 + r.price_cents, 0))} · {left} of {rows.reduce((n2, r) => n2 + r.sessions, 0)} sessions left
                       </div>
                     </div>
                     {status !== 'withdrawn' && left > 0 && (
@@ -1912,7 +1947,7 @@ function PublishedTermTools({ term, hasNext, onCopy }: { term: Term; hasNext: bo
                           )}
                         </div>
                         <div className="text-xs text-gray-500">
-                          {[r.parent_name, r.parent_email].filter(Boolean).join(' · ')} · {money(r.price_cents)} · {r.sessions_left} of {r.sessions} sessions left
+                          {r.parent_name ? `${r.parent_name} · ` : ''}{money(r.price_cents)} · {r.sessions_left} of {r.sessions} sessions left
                         </div>
                       </div>
                       {r.status !== 'withdrawn' && r.sessions_left > 0 && (
@@ -1933,7 +1968,7 @@ function PublishedTermTools({ term, hasNext, onCopy }: { term: Term; hasNext: bo
         </div>
       )}
 
-      <TermWaitlistTools term={term} />
+      {place === 'enrolments' && <TermWaitlistTools term={term} />}
 
       {moving && (() => {
         const cur = term.slots.find((x) => x.id === moving.row.slot_id);

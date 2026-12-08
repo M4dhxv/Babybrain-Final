@@ -1263,6 +1263,7 @@ export function withdrawalNotice(
 
 export type TermWithdrawal = {
   id: string;
+  enrolmentId: string;
   termId: string;
   termName: string;
   childName: string | null;
@@ -1283,7 +1284,7 @@ export type TermWithdrawal = {
 };
 
 type WithdrawalDbRow = {
-  id: string; term_id: string; outcome: WithdrawMode; status: TermWithdrawal['status'];
+  id: string; enrolment_id: string; term_id: string; outcome: WithdrawMode; status: TermWithdrawal['status'];
   paid_cents: number; credit_cents: number; fee_cents: number | null; refund_cents: number | null;
   created_at: string; processed_at: string | null;
   terms: { name: string } | null; children: { name: string } | null;
@@ -1294,7 +1295,7 @@ type WithdrawalDbRow = {
 };
 
 const WITHDRAWAL_COLS =
-  'id, term_id, outcome, status, paid_cents, credit_cents, fee_cents, refund_cents, created_at, processed_at, terms(name), children(name), term_credits(expires_at)';
+  'id, enrolment_id, term_id, outcome, status, paid_cents, credit_cents, fee_cents, refund_cents, created_at, processed_at, terms(name), children(name), term_credits(expires_at)';
 
 /** Who has withdrawn from these terms, newest first. Reading is limited by the database to the vendor's own team. */
 export async function fetchTermWithdrawals(termIds: string[]): Promise<TermWithdrawal[]> {
@@ -1308,6 +1309,7 @@ export async function fetchTermWithdrawals(termIds: string[]): Promise<TermWithd
   if (error) throw error;
   return ((data ?? []) as unknown as WithdrawalDbRow[]).map((r) => ({
     id: r.id,
+    enrolmentId: r.enrolment_id,
     termId: r.term_id,
     termName: r.terms?.name ?? 'Term',
     childName: r.children?.name ?? null,
@@ -1335,4 +1337,101 @@ export async function markTermRefund(withdrawalId: string, feeDollars: number, n
     p_note: note?.trim() || null,
   });
   if (error) throw error;
+}
+
+// ---- Adding a family by hand (00288, sheet 4 Dec row 76) ----
+
+export type FoundParent = { parentId: string; parentName: string | null; children: { id: string; name: string; dob: string | null }[] };
+
+/** The parent whose account email is exactly `email` (any case), with their children, or null. */
+export async function findParentByEmail(providerId: string, email: string): Promise<FoundParent | null> {
+  const { data, error } = await db.rpc('vendor_find_parent', { p_provider: providerId, p_email: email.trim() });
+  if (error) throw error;
+  const r = ((data ?? []) as { parent_id: string; parent_name: string | null; children: FoundParent['children'] }[])[0];
+  return r ? { parentId: r.parent_id, parentName: r.parent_name, children: r.children ?? [] } : null;
+}
+
+/**
+ * Enrol a family in a whole term: one slot, or one slot from each group. `paid` true: paid outside
+ * BabyBrain, enrolled now. false: the parent is emailed a link to enrol and pay (even when full).
+ */
+export async function vendorEnrolInTerm(slotIds: string[], parentId: string, childId: string | null, paid: boolean): Promise<'enrolled' | 'offered'> {
+  const { data, error } = await db.rpc('vendor_enrol_in_term', { p_slot_ids: slotIds, p_parent_id: parentId, p_child_id: childId, p_paid: paid });
+  if (error) throw error;
+  return data as 'enrolled' | 'offered';
+}
+
+// ---- Withdrawals with no record of their own (issues 4 Dec) ----
+
+/** A place that ended early without a term_withdrawals record: the provider withdrew the family (the
+ *  roster's Withdraw), or the family withdrew from a term with no withdrawal policy of its own. */
+export type OtherWithdrawal = {
+  key: string;
+  termName: string;
+  childName: string | null;
+  byProvider: boolean;
+  /** Make-up credit the family got back for the cancelled sessions (new tokens or returned credit), in cents. */
+  creditCents: number;
+  sessionsCancelled: number;
+  sessionsTotal: number;
+};
+
+type OwEnrolment = { id: string; combo_id: string | null; price_cents: number; children: { name: string } | null; terms: { name: string } | null };
+type OwSeat = { id: string; term_enrolment_id: string; status: string; payment_status: string; cancelled_by: string | null; activity_sessions: { starts_at: string } | null };
+
+export async function fetchOtherWithdrawals(termIds: string[], recordedEnrolments: Set<string>): Promise<OtherWithdrawal[]> {
+  if (termIds.length === 0) return [];
+  const { data: ens, error } = await db
+    .from('term_enrolments')
+    .select('id, combo_id, price_cents, children(name), terms(name)')
+    .in('term_id', termIds);
+  if (error || !ens?.length) return [];
+  const enrolments = ens as unknown as OwEnrolment[];
+  const { data: seatRows } = await db
+    .from('bookings')
+    .select('id, term_enrolment_id, status, payment_status, cancelled_by, activity_sessions(starts_at)')
+    .in('term_enrolment_id', enrolments.map((e) => e.id));
+  const seats = (seatRows ?? []) as unknown as OwSeat[];
+  const now = new Date().toISOString();
+
+  // A pair of slots (00264 combo_id) is one family's place.
+  const places = new Map<string, OwEnrolment[]>();
+  for (const e of enrolments) places.set(e.combo_id ?? e.id, [...(places.get(e.combo_id ?? e.id) ?? []), e]);
+
+  const found: { key: string; first: OwEnrolment; cancelled: OwSeat[]; total: number }[] = [];
+  for (const [key, list] of places) {
+    if (list.some((e) => recordedEnrolments.has(e.id))) continue; // already listed from term_withdrawals
+    const own = seats.filter((x) => list.some((e) => e.id === x.term_enrolment_id) && x.activity_sessions);
+    const live = own.filter((x) => x.status !== 'cancelled');
+    if (live.some((x) => x.activity_sessions!.starts_at > now)) continue; // still enrolled
+    const paidOnce = list.some((e) => e.price_cents === 0) || own.some((x) => x.payment_status === 'paid');
+    if (!paidOnce) continue; // an abandoned checkout, not a withdrawal
+    const lastLive = live.map((x) => x.activity_sessions!.starts_at).sort().pop() ?? '';
+    const cancelled = own.filter((x) => x.status === 'cancelled' && x.activity_sessions!.starts_at > lastLive);
+    // Same rule as the parent's Bookings: one cancelled last class is a cancelled class, not a withdrawal.
+    if (live.length > 0 ? cancelled.length < 2 : cancelled.length === 0) continue;
+    found.push({ key, first: list[0], cancelled, total: own.length });
+  }
+  if (found.length === 0) return [];
+
+  // What came back: new make-up tokens for the cancelled sessions, plus make-up credit that had paid for
+  // them and went back to the family's balance (make_up_token_spends 'returned', 00276).
+  const ids = found.flatMap((f) => f.cancelled.map((x) => x.id));
+  const [{ data: toks }, { data: spends }] = await Promise.all([
+    db.from('make_up_tokens').select('origin_booking_id, amount_cents').in('origin_booking_id', ids),
+    db.from('make_up_token_spends').select('booking_id, amount_cents').in('booking_id', ids).eq('status', 'returned'),
+  ]);
+  const credit = new Map<string, number>();
+  for (const t of (toks ?? []) as { origin_booking_id: string; amount_cents: number }[]) credit.set(t.origin_booking_id, (credit.get(t.origin_booking_id) ?? 0) + (t.amount_cents ?? 0));
+  for (const t of (spends ?? []) as { booking_id: string; amount_cents: number }[]) credit.set(t.booking_id, (credit.get(t.booking_id) ?? 0) + (t.amount_cents ?? 0));
+
+  return found.map((f) => ({
+    key: f.key,
+    termName: f.first.terms?.name ?? 'Term',
+    childName: f.first.children?.name ?? null,
+    byProvider: f.cancelled.some((x) => x.cancelled_by != null),
+    creditCents: f.cancelled.reduce((n, x) => n + (credit.get(x.id) ?? 0), 0),
+    sessionsCancelled: f.cancelled.length,
+    sessionsTotal: f.total,
+  }));
 }

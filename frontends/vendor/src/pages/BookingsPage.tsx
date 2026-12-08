@@ -19,6 +19,7 @@ import { RainbowLoader } from '@/components/ui/rainbow-loader';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { cacheGet, cacheSet } from '@/lib/queryCache';
 import { apiGet, apiPost, apiDelete, ApiError } from '@/lib/api';
 import { computeWixAwareCapacity, isHeldBookingStatus } from '@/lib/wixCapacity';
@@ -1222,6 +1223,7 @@ export default function BookingsPage() {
      whole party moves together, and the parent is told. A full session can be grown to fit
      (not for a Wix-linked class — Wix owns its capacity). See /api/vendor/bookings/reschedule. */
   const [moveFor, setMoveFor] = useState<string | null>(null);
+  const [moveTermSlots, setMoveTermSlots] = useState<string[] | null>(null);
   const [moveOptions, setMoveOptions] = useState<{ id: string; starts_at: string; capacity: number | null; taken: number }[] | null>(null);
   const [moveTarget, setMoveTarget] = useState('');
   const [moveRaise, setMoveRaise] = useState(false);
@@ -1233,12 +1235,27 @@ export default function BookingsPage() {
     setMoveTarget('');
     setMoveRaise(false);
     setMoveOptions(null);
+    setMoveTermSlots(null);
     const activityId = sessionActivity[sessionId];
     if (!activityId) { setMoveOptions([]); return; }
-    const { data: opts } = await supabase
+    // Sheet 4 Dec, row 71: a session that belongs to a term moves within that term, and the dialog says so.
+    const untyped = supabase as unknown as SupabaseClient; // the generated types predate terms
+    const { data: cur } = await untyped.from('activity_sessions').select('term_slot_id').eq('id', sessionId).maybeSingle();
+    let termSlots: string[] | null = null;
+    if (cur?.term_slot_id) {
+      const { data: slot } = await untyped.from('term_slots').select('term_id').eq('id', cur.term_slot_id).maybeSingle();
+      if (slot?.term_id) {
+        const { data: slots } = await untyped.from('term_slots').select('id').eq('term_id', slot.term_id);
+        termSlots = (slots ?? []).map((x) => x.id as string);
+      }
+    }
+    setMoveTermSlots(termSlots);
+    let q = untyped
       .from('activity_sessions')
       .select('id, starts_at, capacity')
-      .eq('activity_id', activityId)
+      .eq('activity_id', activityId);
+    if (termSlots && termSlots.length) q = q.in('term_slot_id', termSlots);
+    const { data: opts } = await q
       .neq('status', 'cancelled')
       .neq('id', sessionId)
       .gt('starts_at', new Date().toISOString())
@@ -2164,12 +2181,12 @@ export default function BookingsPage() {
                         <div className="space-y-3">
                           <div className="text-sm font-medium text-gray-900">Move {sel.child_name}&rsquo;s booking</div>
                           <p className="text-xs text-gray-500">
-                            To another session of this class. Every child on the same booking moves together{sel.is_manual ? '' : ', and the parent is told'}.
+                            To another session of this {moveTermSlots ? 'term' : 'class'}. Every child on the same booking moves together{sel.is_manual ? '' : ', and the parent is told'}.
                           </p>
                           {moveOptions === null ? (
                             <p className="text-xs text-gray-500">Loading sessions…</p>
                           ) : moveOptions.length === 0 ? (
-                            <p className="text-xs text-gray-500">There are no other upcoming sessions of this class.</p>
+                            <p className="text-xs text-gray-500">There are no other upcoming sessions of this {moveTermSlots ? 'term' : 'class'}.</p>
                           ) : (
                             <>
                               <div>

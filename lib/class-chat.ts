@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { getStreamServerClient, sessionChannelId } from '@/lib/stream';
+import { getStreamServerClient, sessionChannelId, termChannelId, SUPPORT_USER_ID } from '@/lib/stream';
 
 /** Booking statuses that entitle a parent to the slot's group chat. */
 export const LIVE_BOOKING_STATUSES = ['pending', 'confirmed', 'completed'] as const;
@@ -82,6 +82,61 @@ export async function ensureSessionChannel(
 }
 
 /**
+ * The group channel for everyone enrolled in a term (sheet 4 Dec, row 75): the vendor's "Message families"
+ * on Term enrolments. Members are `parentIds` (families with a live enrolment) plus the provider's active
+ * staff; anyone else who was a member (a family that has since withdrawn) is taken out. Idempotent.
+ */
+export async function ensureTermChannel(
+  admin: Admin,
+  termId: string,
+  parentIds: string[],
+  createdBy: string,
+): Promise<{ channelId: string; memberCount: number } | null> {
+  const { data: term } = await (admin as unknown as SupabaseClient).from('terms').select('name, provider_id, activity_id').eq('id', termId).maybeSingle();
+  if (!term?.provider_id) return null;
+  const providerId: string = term.provider_id;
+  const [{ data: activity }, { data: provider }, { data: profiles }, staffIds] = await Promise.all([
+    admin.from('activities').select('title').eq('id', term.activity_id).maybeSingle(),
+    admin.from('providers').select('business_name').eq('id', providerId).maybeSingle(),
+    parentIds.length
+      ? admin.from('parent_profiles').select('id, full_name').in('id', parentIds)
+      : Promise.resolve({ data: [] as { id: string; full_name: string | null }[] }),
+    activeStaffIds(admin, providerId),
+  ]);
+  const providerName = provider?.business_name || 'Provider';
+  const nameById = Object.fromEntries((profiles ?? []).map((p: { id: string; full_name: string | null }) => [p.id, p.full_name]));
+
+  const stream = getStreamServerClient();
+  const channelId = termChannelId(termId);
+  const members = [...new Set([...parentIds, ...staffIds])];
+  await stream.upsertUsers([
+    ...parentIds.map((id) => ({ id, name: nameById[id] || 'Parent' })),
+    ...staffIds.map((id) => ({ id, name: providerName })),
+  ]);
+  const channel = stream.channel('messaging', channelId, {
+    members,
+    created_by_id: createdBy,
+    name: `${activity?.title ?? 'Class'} — ${term.name}`,
+    bb_kind: 'term',
+    bb_provider_id: providerId,
+    bb_activity_id: term.activity_id,
+    bb_term_id: termId,
+  } as never);
+  await channel.create(); // no-op if it already exists
+  await channel.addMembers(members);
+  try {
+    const state = await channel.query({ state: true, members: { limit: 300 } });
+    const stale = (state.members ?? [])
+      .map((m) => m.user_id)
+      .filter((id): id is string => !!id && !members.includes(id) && id !== SUPPORT_USER_ID);
+    if (stale.length) await channel.removeMembers(stale);
+  } catch (e) {
+    console.error('[term-chat] stale member cleanup failed', e);
+  }
+  return { channelId, memberCount: members.length };
+}
+
+/**
  * Remove a parent from every group channel of this activity except the slots
  * they still hold a live booking on. This is what revokes access on cancel and
  * on reschedule (old slot out, new slot in). Also retires the legacy
@@ -100,6 +155,8 @@ export async function revokeStaleAccess(
     { limit: 100, state: false, watch: false },
   );
   for (const ch of found) {
+    // A term's group chat (ensureTermChannel) follows the term's enrolments, not single sessions.
+    if ((ch.data as { bb_kind?: string } | undefined)?.bb_kind === 'term') continue;
     const sid = (ch.data as { bb_session_id?: string } | undefined)?.bb_session_id;
     if (sid && keepSessionIds.has(sid)) continue;
     try {
