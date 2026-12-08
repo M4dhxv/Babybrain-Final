@@ -270,7 +270,7 @@ function AddFamily({ term, onDone, onCancel }: { term: Term; onDone: () => void;
       {found && (
         <>
           <div>
-            <p className="text-sm font-semibold text-gray-800">{found.parentName ?? 'Parent'} · {email.trim()}</p>
+            <p className="text-sm font-semibold text-gray-800">{found.parentName ?? 'Parent'}</p>
             {found.children.length === 0 ? (
               <p className={hintCls}>No children on their profile, so the place is booked in the parent's name.</p>
             ) : (

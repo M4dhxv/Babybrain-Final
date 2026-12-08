@@ -1582,7 +1582,7 @@ function TermWaitlistTools({ term }: { term: Term }) {
                           })}
                         </div>
                         <div className="mt-1 text-xs text-gray-500">
-                          {[r.parent_name, r.parent_email].filter(Boolean).join(' · ')} · joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}. Told when every slot has a place.
+                          {r.parent_name ? `${r.parent_name} · ` : ''}joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}. Told when every slot has a place.
                         </div>
                       </div>
                       <div className="flex gap-1">
@@ -1632,7 +1632,7 @@ function TermWaitlistTools({ term }: { term: Term }) {
                           </span>
                         </div>
                         <div className="text-xs text-gray-500">
-                          {[r.parent_name, r.parent_email].filter(Boolean).join(' · ')} · joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}
+                          {r.parent_name ? `${r.parent_name} · ` : ''}joined {new Date(r.joined_at).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' })}
                         </div>
                       </div>
                       <div className="flex gap-1">
@@ -1906,7 +1906,7 @@ export function PublishedTermTools({
                         })}
                       </div>
                       <div className="mt-1 text-xs text-gray-500">
-                        {[first.parent_name, first.parent_email].filter(Boolean).join(' · ')} · {money(rows.reduce((n2, r) => n2 + r.price_cents, 0))} · {left} of {rows.reduce((n2, r) => n2 + r.sessions, 0)} sessions left
+                        {first.parent_name ? `${first.parent_name} · ` : ''}{money(rows.reduce((n2, r) => n2 + r.price_cents, 0))} · {left} of {rows.reduce((n2, r) => n2 + r.sessions, 0)} sessions left
                       </div>
                     </div>
                     {status !== 'withdrawn' && left > 0 && (
@@ -1947,7 +1947,7 @@ export function PublishedTermTools({
                           )}
                         </div>
                         <div className="text-xs text-gray-500">
-                          {[r.parent_name, r.parent_email].filter(Boolean).join(' · ')} · {money(r.price_cents)} · {r.sessions_left} of {r.sessions} sessions left
+                          {r.parent_name ? `${r.parent_name} · ` : ''}{money(r.price_cents)} · {r.sessions_left} of {r.sessions} sessions left
                         </div>
                       </div>
                       {r.status !== 'withdrawn' && r.sessions_left > 0 && (
