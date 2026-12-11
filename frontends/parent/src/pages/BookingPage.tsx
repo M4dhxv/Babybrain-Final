@@ -25,7 +25,7 @@ import { sgDateTime, sgDay, sgTime, sgDayRange, courseStrands, bookingOpen } fro
 import { enrolMonthly, useActivityMonthly, monthlyBillingLive, MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS, lastPayDay } from "../lib/monthly";
 import { BookModeChoice, TermComboPicker, TermEnrolPreview, TermPicker, TermSessionPicker, type BookMode, type TermOffer } from "../components/TermBookingPreview";
 import { termsPreviewEnabled } from "../lib/termsPreview";
-import { earlyDateLabel, earlyNow, flexibleOffering, liveComboQuote, liveQuote, liveSlotsClash, termsDb, useActivityTerms, useTermCredit, useTrialRemaining, withdrawalNotice, type LiveSlot } from "../lib/terms";
+import { earlyDateLabel, earlyNow, flexibleOffering, liveComboQuote, liveQuote, liveSlotsClash, termsDb, useActivityTerms, useSessionTrialRemaining, useTermCredit, useTrialRemaining, withdrawalNotice, type LiveSlot } from "../lib/terms";
 import { withTermSessions } from "../lib/termSessionSets";
 import { usePackagesOpen } from "../lib/termHeadlines";
 import { useActivityDetail, isPackOnSale, packExpiryText, isPackBestValue } from "../lib/data";
@@ -225,9 +225,26 @@ export default function BookingPage() {
     [allSessions, termSessions, closedSessionIds]
   );
   const spotsBySession = useMemo(() => new Map(everySession.map((s) => [s.id, s.capacity])), [everySession]);
-  const sessions = useMemo(
-    () => (termEligible ? everySession : everySession.filter((s) => !termSessionIds.has(s.id))),
+  // Term enrolment (00243): only for plain (non-Wix) classes with a published
+  // term, and only when the preview flag is on. A term activity opens on the
+  // whole term; trial / single / package are offered as the term allows. A
+  // waitlist "book now" link says which one it was (&mode=, 00259).
+  const [bookMode, setBookMode] = useState<BookMode>(() => {
+    const m = getParam("mode");
+    return m === "single" || m === "trial" || m === "package" || m === "dates" ? m : "term";
+  });
+  // The vendor's ordinary sessions that are not part of any term (e.g. free taster dates before the
+  // term starts). Interim, 11 Dec: offered as "Other dates" and booked like any non-term class.
+  const otherSessions = useMemo(
+    () => (termEligible ? everySession.filter((s) => !termSessionIds.has(s.id)) : []),
     [termEligible, everySession, termSessionIds]
+  );
+  const datesMode = termEligible && bookMode === "dates" && otherSessions.length > 0;
+  // The term's own booking flow is in charge (everything below that used to ask termEligible).
+  const termFlow = termEligible && !datesMode;
+  const sessions = useMemo(
+    () => (datesMode ? otherSessions : termEligible ? everySession : everySession.filter((s) => !termSessionIds.has(s.id))),
+    [datesMode, otherSessions, termEligible, everySession, termSessionIds]
   );
   // Same guaranteed-something-renders fallback as ActivityCard/ActivityRow —
   // two independent requests (different Wix thumbnail sizes), so each gets
@@ -374,14 +391,6 @@ export default function BookingPage() {
   const monthlyBilled = monthlyOffered && (!!monthly.enrolment || monthlyChoice === "monthly");
   const [monthlyAgree, setMonthlyAgree] = useState(false);
   const packagesNotOffered = isEvent || isCourse || isAppointment || monthlyBilled;
-  // Term enrolment (00243): only for plain (non-Wix) classes with a published
-  // term, and only when the preview flag is on. A term activity opens on the
-  // whole term; trial / single / package are offered as the term allows. A
-  // waitlist "book now" link says which one it was (&mode=, 00259).
-  const [bookMode, setBookMode] = useState<BookMode>(() => {
-    const m = getParam("mode");
-    return m === "single" || m === "trial" || m === "package" ? m : "term";
-  });
   const [termId, setTermId] = useState<string | null>(null);
   // Brothers and sisters enrolled in the same checkout as the chosen child.
   const [siblingIds, setSiblingIds] = useState<string[]>([]);
@@ -400,7 +409,10 @@ export default function BookingPage() {
   const termMode = termEligible && bookMode === "term";
   // A term trial or single books one place (book_term_class), so there is no number of tickets to choose.
   const termOneSeat = termEligible && (bookMode === "trial" || bookMode === "single");
-  const count = termOneSeat ? 1 : chosenCount;
+  // A session the vendor marked as a trial (00292): one place for one child, at its own price, with no
+  // pack or make-up credit. The database holds the child to their trial limit with the vendor.
+  const selectedIsTrial = !!sessions.find((s) => s.id === sessionId)?.is_trial;
+  const count = termOneSeat || selectedIsTrial ? 1 : chosenCount;
   // Only the groups that offer the whole term can be enrolled in (00275). The quote still needs a group when
   // none does: the page then opens on whichever of trial, single or package is offered.
   const termSlots = (liveTerm?.slots ?? []).filter((s) => s.offers.term);
@@ -689,6 +701,22 @@ export default function BookingPage() {
     (byDate[sgDay(s.starts_at)] ||= []).push(s);
   });
   const dates = Object.keys(byDate);
+  // "Other dates" on a term activity: the ordinary sessions still open for booking, and their price.
+  const otherOpen = otherSessions.filter((s) => bookingOpen(s.starts_at, s.booking_cutoff_minutes ?? activity?.booking_cutoff_minutes));
+  const otherPrices = otherOpen.map((s) => s.price).filter((p) => p != null).map(Number);
+  const otherLo = otherPrices.length ? Math.min(...otherPrices) : null;
+  const otherHi = otherPrices.length ? Math.max(...otherPrices) : null;
+  const otherDates = otherOpen.length
+    ? {
+        count: otherOpen.length,
+        from: otherOpen[0].starts_at,
+        price: otherLo == null || otherHi == null ? null
+          : otherHi === 0 ? "Free"
+          : otherLo === otherHi ? `$${otherLo}`
+          : otherLo === 0 ? `Free to $${otherHi}`
+          : `From $${otherLo}`,
+      }
+    : null;
 
   // Span of a course run. Wix's own schedule bounds (courseSpan) when we
   // have them — `sessions` is future-only, so deriving from it understates
@@ -753,7 +781,7 @@ export default function BookingPage() {
   useEffect(() => {
     if (preselectPending) return;
     // Also when the chosen date has gone, e.g. it held only an archived term's session.
-    if (dates.length && (!dateKey || (!termEligible && !byDate[dateKey]))) setDateKey(dates[0]);
+    if (dates.length && (!dateKey || (!termFlow && !byDate[dateKey]))) setDateKey(dates[0]);
   }, [dates, dateKey, preselectPending]);
 
   // Events skip the date/time picker entirely — there's exactly one session
@@ -824,19 +852,25 @@ export default function BookingPage() {
     // multi-class pack (one credit = one session) doesn't map onto them, so
     // the "Select package" step is hidden and payment stays "single".
     if (packagesNotOffered) { if (payWith !== "single") setPayWith("single"); return; }
+    // A trial session is paid at its own price (00292).
+    if (selectedIsTrial) { if (payWith !== "single") setPayWith("single"); return; }
     // On a term a pack credit pays only in "Use a package" mode (chooseMode and the effect further
     // down pick it there). Picking it for the whole term, a trial or a single session, none of which
     // spend it, hid the make-up token box and labelled the button "Confirm with a package credit".
-    if (termEligible && bookMode !== "package") { if (payWith === "credit") setPayWith("single"); return; }
+    if (termFlow && bookMode !== "package") { if (payWith === "credit") setPayWith("single"); return; }
     if (packageCredit && payWith === "single") setPayWith("credit");
     else if (!packageCredit && payWith === "credit") setPayWith("single");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [packageCredit?.id, packagesNotOffered, termEligible, bookMode]);
+  }, [packageCredit?.id, packagesNotOffered, termFlow, bookMode, selectedIsTrial]);
 
   const times = dateKey ? byDate[dateKey] ?? [] : [];
   const selected = sessions.find((s) => s.id === sessionId) ?? null;
   const bookChildId = childId ?? kids[0]?.id ?? null;
   const bookChild = kids.find((k) => k.id === bookChildId) ?? null;
+  // Has this child still got a trial with the vendor (00292)? Unknown (null) never blocks: the database checks.
+  const sessionTrial = useSessionTrialRemaining(activity?.id ?? null, bookChildId, selectedIsTrial, !!auth);
+  const trialSessionUsed = selectedIsTrial && sessionTrial != null && sessionTrial.used >= sessionTrial.limit;
+  const providerLabel = activity?.provider_name || "this provider";
 
   // Prefill the event's own questions from what this parent already told other organisers about this child
   // (allergies, school…). Best effort: no answer, or a failed call, just leaves the questions blank.
@@ -943,7 +977,7 @@ export default function BookingPage() {
   // people their own way, and a pack purchase books through its own route: people are added after.
   // The vendor offers additional people on this class at all (switched on, with prices).
   const addonsOffered =
-    addonOffers.length > 0 && activity?.allow_additional_people === true && !termEligible && !isEvent && !isCourse && !sessionId?.startsWith("wix:");
+    addonOffers.length > 0 && activity?.allow_additional_people === true && !termFlow && !isEvent && !isCourse && !sessionId?.startsWith("wix:");
   // Shown only when paying for the class directly: an additional person is never part of a pack, so a
   // parent who defaults to a pack credit sees the explanation below instead of the pickers.
   const addonsAvailable = addonsOffered && payWith === "single";
@@ -1642,7 +1676,7 @@ export default function BookingPage() {
   // explains exactly what, rather than silently doing nothing.
   const bookingIncomplete = (termMode
     ? consentProblem() != null || (flexTerm && !flexReady)
-    : !sessionId || (isMultiDay && daysPicked.length === 0) || consentProblem() != null) || addonAgeMissing || addonAgeMismatch || companionIssue != null;
+    : !sessionId || (isMultiDay && daysPicked.length === 0) || consentProblem() != null || trialSessionUsed) || addonAgeMissing || addonAgeMismatch || companionIssue != null;
 
   /** Status of this child's existing booking on the chosen session, if any. */
   const existingBookingStatus = sessionId ? existingBookings.get(`${sessionId}:${bookChildId ?? ""}`) : undefined;
@@ -1659,6 +1693,11 @@ export default function BookingPage() {
       setPayWith(packageCredit ? "credit" : packs[0] ? `pack:${packs[0].id}` : "single");
     } else if (bookMode === "package") {
       setPayWith("single");
+    }
+    // Other dates and the term's dates are different sessions: drop the one picked in the other list.
+    if ((m === "dates") !== (bookMode === "dates")) {
+      setSessionId(null);
+      setDateKey(null);
     }
     setBookMode(m);
   }
@@ -1697,9 +1736,9 @@ export default function BookingPage() {
   const firstOpen = oneOffOpen[0] ?? null;
   const pickedOpen = !!oneOffPicked && oneOffOpen.includes(oneOffPicked) && !!oneOffSlot?.sessionIds.includes(sessionId ?? "");
   useEffect(() => {
-    if (termEligible && !termMode && !pickedOpen && firstOpen) pickOneOff(firstOpen);
+    if (termFlow && !termMode && !pickedOpen && firstOpen) pickOneOff(firstOpen);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [termEligible, termMode, pickedOpen, firstOpen]);
+  }, [termFlow, termMode, pickedOpen, firstOpen]);
   // A "spot is available" link for a term session (/book?…&session=…&mode=…,
   // 00259): open the term and group that session belongs to, then the session.
   // Declared after the effect above so, on the render both run, this one wins.
@@ -1720,8 +1759,17 @@ export default function BookingPage() {
       }
       return;
     }
+    // One of the activity's ordinary sessions (the activity page's "One-off sessions"): open Other dates on it.
+    if (otherSessions.some((x) => x.id === wantSessionId)) {
+      wantTermResolved.current = true;
+      setBookMode("dates");
+      if (bookingOpen(want.starts_at, want.booking_cutoff_minutes ?? activity?.booking_cutoff_minutes)) {
+        setDateKey(sgDay(want.starts_at));
+        setSessionId(want.id);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantSessionId, termEligible, liveTerms, sessions]);
+  }, [wantSessionId, termEligible, liveTerms, sessions, otherSessions]);
   // "A place is free" for a whole term (00260) links to its group and child:
   // /book?…&term_slot=…&mode=term&child=….
   const wantTermSlot = getParam("term_slot");
@@ -1773,7 +1821,7 @@ export default function BookingPage() {
   // the whole term. A trial that's gone becomes a single session where singles
   // are on, e.g. a trial waiter who used their trial elsewhere while waiting.
   useEffect(() => {
-    if (!termEligible) return;
+    if (!termFlow) return;
     const o = termOffer;
     // A waitlist link can open on single or trial before this child's trial
     // count has loaded; judge it once it has.
@@ -1783,11 +1831,13 @@ export default function BookingPage() {
       (bookMode === "term" && !o.term) ||
       (bookMode === "single" && (!o.single || (o.trial && o.trialUsed < o.trialLimit))) ||
       (bookMode === "trial" && (!o.trial || o.trialUsed >= o.trialLimit)) ||
-      (bookMode === "package" && !o.packages && packInfoReady);
+      (bookMode === "package" && !o.packages && packInfoReady) ||
+      // "Other dates" with none left (e.g. a stale &mode=dates link), once the sessions have loaded.
+      (bookMode === "dates" && !sessionsLoading);
     // Back to the whole term; when no group offers it (00275), to whatever is offered instead.
     if (gone) chooseMode(bookMode === "trial" && o.single ? "single" : o.term ? "term" : trialLeft ? "trial" : o.single ? "single" : o.packages ? "package" : "term");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [termEligible, bookMode, termOffer.term, termOffer.trial, termOffer.single, termOffer.packages, termOffer.trialUsed, termOffer.trialLimit, trialState, auth, packInfoReady]);
+  }, [termFlow, sessionsLoading, bookMode, termOffer.term, termOffer.trial, termOffer.single, termOffer.packages, termOffer.trialUsed, termOffer.trialLimit, trialState, auth, packInfoReady]);
 
   /** Same paperwork and age checks as a single booking; null when fine. */
   function termCheckProblem(): string | null {
@@ -1978,6 +2028,10 @@ export default function BookingPage() {
       setErr(isEvent || isCourse ? "This isn't ready to book yet — try again shortly." : "Please choose a date and time first.");
       return;
     }
+    if (trialSessionUsed) {
+      setErr(`${bookChild?.name ?? "This child"} has already had their trial with ${providerLabel}. Pick another date.`);
+      return;
+    }
     const consent = consentProblem();
     if (consent) {
       setErr(consent);
@@ -1997,7 +2051,7 @@ export default function BookingPage() {
     }
 
     const go = () => {
-      if (redeemToken && !termEligible) return pay();
+      if (redeemToken && !termFlow) return pay();
       // A Wix Event is always bought as a ticket through Wix — package
       // credits and pack purchases don't apply, and redeem_package_credit
       // 400s on an event occurrence. Guard here too in case payWith is stale.
@@ -2041,7 +2095,7 @@ export default function BookingPage() {
   // pack purchase, and to a term: its trial / single sessions and a whole-term enrolment
   // (/api/terms/checkout). Not to a pack credit, a course, a ticketed event, a monthly-billed class,
   // or a free waitlist place.
-  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termOneOffFull && !termSlotFull && !monthlyBilled;
+  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termOneOffFull && !termSlotFull && !monthlyBilled && !selectedIsTrial;
   const vendorCredit = creditApplicable && activity?.provider_id ? credit.byProvider[activity.provider_id] ?? null : null;
   // Tokens the parent has with this vendor while a pack credit is picked: they are not used (see the note
   // beside the booking button).
@@ -2206,6 +2260,7 @@ export default function BookingPage() {
                     mode={bookMode}
                     onModeChange={chooseMode}
                     offer={packagesOpen ? termOffer : { ...termOffer, packages: false }}
+                    otherDates={otherDates}
                   />
                   {termMode && flexTerm && (
                     <TermComboPicker
@@ -2253,7 +2308,7 @@ export default function BookingPage() {
                       activityTitle={activity.title}
                     />
                   )}
-                  {!termMode && (
+                  {!termMode && !datesMode && (
                     <TermSessionPicker
                       groups={oneOffGroups}
                       groupIdx={termSlotIdx}
@@ -2333,12 +2388,12 @@ export default function BookingPage() {
                         )}
                       </section>
                     )}
-                    {!termEligible && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length === 0 && (
+                    {!termFlow && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length === 0 && (
                       <p className="rounded-[12px] bg-[#FFF5F8] p-4 font-semibold text-[#5a6690]">
                         Bookings for the upcoming sessions are closed. <a href={`/activity?slug=${activity.slug}&chat=1`} className="font-black text-baby-pink underline">Chat with provider</a> to ask about a place.
                       </p>
                     )}
-                    {!termEligible && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length > 0 && (
+                    {!termFlow && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length > 0 && (
                       <>
                         <section>
                           <h3 className="mb-4 text-xl font-black">1. Choose a date</h3>
@@ -2354,6 +2409,7 @@ export default function BookingPage() {
                                   <span className="block whitespace-nowrap">{weekday},</span>
                                   <span className="block whitespace-nowrap">{dayMonth}</span>
                                   <span className="mt-2 block text-xs font-semibold text-[#697390]">{byDate[d].length} {byDate[d].length === 1 ? "time" : "times"}</span>
+                                  {byDate[d].some((s) => s.is_trial) && <span className="mt-1 block text-xs font-black text-baby-cta">Trial</span>}
                                 </button>
                               );
                             })}
@@ -2366,6 +2422,7 @@ export default function BookingPage() {
                               <button key={s.id} onClick={() => setSessionId(s.id)} className={`rounded-[10px] border px-3 py-4 font-bold ${s.id === sessionId ? "border-baby-pink bg-[#FEEBF2] text-baby-cta" : "border-[#DCD2D5] bg-white"}`}>
                                 <span className="block whitespace-nowrap">{sgTime(s.starts_at)}</span>
                                 <span className="mt-2 block text-xs font-semibold text-[#697390]">{s.capacity != null ? `${s.capacity} spots` : "Available"}</span>
+                                {s.is_trial && <span className="mt-1 block text-xs font-black text-baby-cta">Trial</span>}
                               </button>
                             ))}
                           </div>
@@ -2373,6 +2430,14 @@ export default function BookingPage() {
                             <p className="mt-4 flex items-start gap-2 rounded-[10px] bg-[#FEF2D7] px-4 py-2.5 text-sm font-bold text-yellow-600">
                               <Icon name="bell" className="mt-0.5 h-4 w-4 flex-shrink-0" />
                               This class runs at more than one venue or price — the date and time you pick may change the venue or price shown in your booking summary.
+                            </p>
+                          )}
+                          {selectedIsTrial && (
+                            <p className={`mt-4 flex items-start gap-2 rounded-[10px] px-4 py-2.5 text-sm font-bold ${trialSessionUsed ? "bg-[#FEF2D7] text-yellow-700" : "bg-[#FFF5F8] text-[#5a6690]"}`}>
+                              <Icon name="bell" className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                              {trialSessionUsed
+                                ? `${bookChild?.name ?? "This child"} has already had their trial with ${providerLabel}, so this trial session can't be booked. Pick another date.`
+                                : `This is a trial session, for one child. Each child can have ${sessionTrial && sessionTrial.limit > 1 ? `${sessionTrial.limit} trials` : "one trial"} with ${providerLabel}, including a term's trial. Packs and make-up credit can't be used on it.`}
                             </p>
                           )}
                         </section>
@@ -2478,7 +2543,7 @@ export default function BookingPage() {
                           : <span>{bookChild?.name ?? "This child"} is already booked on this session — you can book again if you need a second place, and we&rsquo;ll check first.</span>}
                       </p>
                     )}
-                    {!termMode && !termOneSeat && (
+                    {!termMode && !termOneSeat && !selectedIsTrial && (
                     <section>
                       <h3 className="mb-2 text-xl font-black">{isMultiDay || isCourse ? "Number of children" : isEvent ? "Number of tickets" : "Number of tickets/passes"}</h3>
                       <div className="inline-grid grid-cols-3 overflow-hidden rounded-[10px] border border-[#DCD2D5] text-xl font-black">
@@ -2751,12 +2816,12 @@ export default function BookingPage() {
                         must apply here too — see checkout()/buyPack(). */}
                     {/* Only when there is a pack to buy here or pack credits of the parent's own: with
                         neither, "Select package" offered nothing but "Single session". */}
-                    {!termMode && !packagesNotOffered && packagesOpen && (packs.length > 0 || purchases.length > 0) && (!termEligible || (termOffer.packages && bookMode === "package")) && (
+                    {!termMode && !packagesNotOffered && !selectedIsTrial && packagesOpen && (packs.length > 0 || purchases.length > 0) && (!termFlow || (termOffer.packages && bookMode === "package")) && (
                       <section>
                         <h3 className="mb-2 text-xl font-black">Select package</h3>
                         <p className="mb-4 text-sm font-semibold text-[#59658d]">Pay for this session on its own, or use a multi-session pack.</p>
                         <div className="space-y-3">
-                          {!(termEligible && bookMode === "package") && (
+                          {!(termFlow && bookMode === "package") && (
                             <PackageOption
                               selected={payWith === "single"}
                               onSelect={() => setPayWith("single")}
@@ -2909,7 +2974,7 @@ export default function BookingPage() {
               <Icon name="gift" className="mt-0.5 h-4 w-4 flex-shrink-0" />
               <span>
                 You're booking with a package credit, so your {dollars(packedTokens.cents)} of make-up tokens with {packedTokens.name} stays in your balance. Only one of them pays for a session.
-                {!(termEligible && bookMode === "package") ? " Choose “Single session” above to pay with tokens instead." : ""}
+                {!(termFlow && bookMode === "package") ? " Choose “Single session” above to pay with tokens instead." : ""}
               </span>
             </p>
           )}

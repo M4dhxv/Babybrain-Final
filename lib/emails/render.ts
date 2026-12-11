@@ -573,6 +573,16 @@ const T: Record<string, Template> = {
       sign);
   },
 
+  // The same, for a session the vendor marked as a trial outside a term (00292).
+  trial_waitlist_closed: (d, ctx) => {
+    const url = str(d, 'url') ?? '/explore';
+    return wrap(ctx, 'Your trial waitlist place has closed 👶🧠',
+      p(greet(ctx.recipientName)) +
+      p(`Your child has now had their trial with this provider, so the trial waitlist place${str(d, 'activity_name') ? ` for ${bold(str(d, 'activity_name')!)}` : ''} has closed. You haven’t been charged anything.`) +
+      p('You can still book one of their other dates:') + cta(`${ctx.appUrl}${url}`, 'See other dates') +
+      sign);
+  },
+
   // A family withdrew from a term under the vendor's policy (00274). What
   // happens to the money depends on the outcome the database recorded.
   term_withdrawn: (d, ctx) => {

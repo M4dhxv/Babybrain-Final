@@ -352,6 +352,7 @@ export type Database = {
           allow_rescheduling: boolean | null;
           reschedule_cutoff_hours: number | null;
           booking_cutoff_minutes: number | null;
+          is_trial: boolean;
         };
         Insert: {
           id?: string;
@@ -373,6 +374,7 @@ export type Database = {
           allow_rescheduling?: boolean | null;
           reschedule_cutoff_hours?: number | null;
           booking_cutoff_minutes?: number | null;
+          is_trial?: boolean;
         };
         Update: {
           starts_at?: string;
@@ -392,6 +394,7 @@ export type Database = {
           allow_rescheduling?: boolean | null;
           reschedule_cutoff_hours?: number | null;
           booking_cutoff_minutes?: number | null;
+          is_trial?: boolean;
         };
               Relationships: [
           {

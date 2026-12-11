@@ -311,6 +311,8 @@ export type Database = {
           booking_cutoff_minutes: number | null;
           wix_event_id: string | null;
           wix_day: string | null;
+          /** The vendor marked it as a trial session (00292). Absent before that migration. */
+          is_trial?: boolean;
         };
         Insert: {
           id?: string;
@@ -1061,6 +1063,8 @@ export type Database = {
           wix_event_id: string | null;
           // Multi-day events: the calendar day this session is.
           wix_day: string | null;
+          // A trial session (00292).
+          is_trial?: boolean;
         }[];
       };
       my_make_up_credit: {

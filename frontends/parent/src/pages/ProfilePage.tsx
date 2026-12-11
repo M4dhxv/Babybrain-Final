@@ -4469,8 +4469,9 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
           .limit(1000),
       ]);
       const termIds = new Set(((termDates ?? []) as { id: string }[]).map((s) => s.id));
+      // Nor are trial sessions (00292 refuses a move onto one).
       rows = (data ?? [])
-        .filter((s) => !termIds.has(s.id))
+        .filter((s) => !termIds.has(s.id) && !s.is_trial)
         .map((s) => ({ ...s, full: s.capacity != null && s.capacity < seats }));
     }
     if (load !== reschedLoad.current) return;

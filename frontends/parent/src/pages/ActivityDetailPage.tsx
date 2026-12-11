@@ -716,9 +716,20 @@ export default function ActivityDetailPage() {
   const termOptions = offeringTerms.filter((_, i) => liveTerms[i].termOffered);
   const trialTerm = liveTerms.find((t) => t.allowTrial);
   const singleTerm = liveTerms.find((t) => t.allowSingles);
+  const otherPrices = openSessions.map((s) => s.price).filter((p) => p != null).map(Number);
+  const otherLo = otherPrices.length ? Math.min(...otherPrices) : null;
+  const otherHi = otherPrices.length ? Math.max(...otherPrices) : null;
+  const otherDatesPrice =
+    otherLo == null || otherHi == null ? ""
+    : otherHi === 0 ? "Free"
+    : otherLo === otherHi ? money(otherLo)
+    : otherLo === 0 ? `Free to ${money(otherHi)}`
+    : `From ${money(otherLo)}`;
   const offeringOneOffs: OfferingOneOff[] = [
     ...(trialTerm ? [{ kind: "trial" as const, price: money(trialTerm.trialPrice), note: `Try a session before you enrol. ${trialTerm.trialLimit} per child.` }] : []),
     ...(singleTerm ? [{ kind: "single" as const, price: money(singleTerm.singlePrice), note: "Pick one session and pay as you go." }] : []),
+    // The vendor's ordinary sessions outside the term (interim, 11 Dec), listed under "One-off sessions".
+    ...(openSessions.length > 0 ? [{ kind: "dates" as const, price: otherDatesPrice, note: `${openSessions.length} ${openSessions.length === 1 ? "date" : "dates"} outside the term, from ${sgDay(openSessions[0].starts_at)}. Pick one under One-off sessions.` }] : []),
   ];
   // Packs sit with the other ways to join (not in a card of their own) when the activity has terms.
   const offeringPacks: OfferingPack[] =

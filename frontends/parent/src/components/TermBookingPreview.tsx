@@ -3,8 +3,12 @@ import { sgDay, sgTime } from "../lib/schedule";
 import { earlyDateLabel } from "../lib/terms";
 
 /** term = enrol for the whole term; single / trial = one session; package = pick
- *  sessions when convenient and pay with pack credits. */
-export type BookMode = "term" | "single" | "trial" | "package";
+ *  sessions when convenient and pay with pack credits; dates = one of the
+ *  vendor's ordinary sessions that is not part of the term. */
+export type BookMode = "term" | "single" | "trial" | "package" | "dates";
+
+/** The activity's ordinary sessions outside every term (interim, 11 Dec): how many, the first, the price. */
+export type OtherDatesOffer = { count: number; from: string; price: string | null };
 
 /** What the vendor has switched on for this term: a trial session, single
  *  sessions, either, both or neither; packages are independent. Once a child
@@ -65,8 +69,10 @@ export function termQuote(slots: PreviewSlot[], slotIdx: number, passed: number,
  * a family sees. Keep the two in step: copy, structure and classes.
  */
 export function BookModeChoice({
-  quote, price, trialPrice, mode, onModeChange, offer, termName,
+  quote, price, trialPrice, mode, onModeChange, offer, termName, otherDates,
 }: {
+  /** Ordinary sessions outside the term, when the vendor has any still to come. */
+  otherDates?: OtherDatesOffer | null;
   /** The vendor's name for the term. */
   termName?: string;
   quote: TermQuote;
@@ -152,6 +158,18 @@ export function BookModeChoice({
             <span className="font-black text-[#34406f]">Use a package</span>
             <span className="mt-1 block text-sm font-semibold text-[#59658d]">Book sessions when it suits you, using pack credits</span>
             <span className="mt-2 block text-sm font-black text-baby-cta">Any session of the term</span>
+          </button>
+        )}
+        {otherDates && otherDates.count > 0 && (
+          <button type="button" aria-pressed={mode === "dates"} onClick={() => onModeChange("dates")} className={card("dates")}>
+            <span className="flex items-center justify-between gap-2">
+              <span className="font-black text-[#34406f]">Other dates</span>
+              <span className="rounded-full bg-[#F4F0FA] px-2 py-0.5 text-[11px] font-black text-[#7A5BB5]">
+                {otherDates.count} {otherDates.count === 1 ? "date" : "dates"}
+              </span>
+            </span>
+            <span className="mt-1 block text-sm font-semibold text-[#59658d]">Sessions outside the term, from {sgDay(otherDates.from)}</span>
+            {otherDates.price && <span className="mt-2 block text-lg font-black text-baby-cta">{otherDates.price}</span>}
           </button>
         )}
       </div>
@@ -581,7 +599,7 @@ export type OfferingTerm = {
   priceNote?: string;
 };
 
-export type OfferingOneOff = { kind: 'trial' | 'single'; price: string; note: string };
+export type OfferingOneOff = { kind: 'trial' | 'single' | 'dates'; price: string; note: string };
 
 export type OfferingPack = { id: string; name: string; sessions: number; price: string };
 
@@ -656,12 +674,14 @@ export function EnrolmentOptions({
       )}
       {oneOffs.map((o) => (
         <div key={o.kind}>
-          <h3 className="mb-2 font-black">{o.kind === 'trial' ? 'Trial session' : 'Single sessions'}</h3>
+          <h3 className="mb-2 font-black">{o.kind === 'trial' ? 'Trial session' : o.kind === 'dates' ? 'Other dates' : 'Single sessions'}</h3>
           <div className="rounded-[12px] border border-[#EBE3E5] bg-[#FAF7F7] p-4">
-            <p className="text-lg font-black text-[#FA4D8D]">
-              {o.price}
-              <span className="ml-1 text-sm font-semibold text-[#697390]">{o.kind === 'trial' ? 'trial price' : 'per session'}</span>
-            </p>
+            {o.price && (
+              <p className="text-lg font-black text-[#FA4D8D]">
+                {o.price}
+                {o.kind !== 'dates' && <span className="ml-1 text-sm font-semibold text-[#697390]">{o.kind === 'trial' ? 'trial price' : 'per session'}</span>}
+              </p>
+            )}
             <p className="mt-1 text-sm font-semibold text-[#59658d]">{o.note}</p>
           </div>
         </div>

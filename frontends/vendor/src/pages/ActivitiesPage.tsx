@@ -581,6 +581,8 @@ export default function ActivitiesPage() {
     booking_cutoff_minutes: number | null;
     /** Set when the session belongs to a published (or since archived) term. */
     term_slot_id?: string | null;
+    /** Marked as a trial session (00292): one trial per child per vendor, shared with term trials. */
+    is_trial?: boolean;
   };
   const [scheduleFor, setScheduleFor] = useState<Activity | null>(null);
   // Term enrolment is a UI preview behind a flag (lib/termsPreview.ts).
@@ -617,7 +619,7 @@ export default function ActivitiesPage() {
   const [sessForm, setSessForm] = useState({
     date: '', time: '', duration: '45', capacity: '',
     weekdays: [] as number[], weeks: '1', customDates: [] as string[],
-    teacher: '', studio: '', price: '',
+    teacher: '', studio: '', price: '', trial: false,
     policy: inheritSessPolicy,
   });
   // The date sitting in the "extra dates" picker before it's added to the list.
@@ -690,7 +692,7 @@ export default function ActivitiesPage() {
      allow you to edit all the details." Date, start time, duration and capacity
      are now editable too; changing any of them rewrites starts_at/ends_at. */
   const [sessEditForm, setSessEditForm] = useState({
-    date: '', time: '', duration: '45', capacity: '', teacher: '', studio: '', price: '',
+    date: '', time: '', duration: '45', capacity: '', teacher: '', studio: '', price: '', trial: false,
     // The venue shown when the row opened, so Save only writes (and notifies about) a real change.
     location: '', locationWas: '',
     policy: inheritSessPolicy,
@@ -938,7 +940,7 @@ export default function ActivitiesPage() {
   async function loadSessions(activityId: string, seq: number = scheduleOpenSeq.current) {
     const { data: sess } = await supabase
       .from('activity_sessions')
-      .select('id, starts_at, ends_at, capacity, teacher_name, studio, location_id, price, bookings_paused, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
+      .select('id, starts_at, ends_at, capacity, teacher_name, studio, location_id, price, bookings_paused, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes, is_trial')
       .eq('activity_id', activityId)
       // A class the vendor cancelled on Wix is marked cancelled by the sync
       // (cancel_wix_session); it is gone, so it doesn't belong in the schedule.
@@ -1049,6 +1051,8 @@ export default function ActivitiesPage() {
         // must store null (inherit), not a copy, otherwise changing the activity price later leaves
         // these sessions on the old one. A session's venue is the activity's venue, so none is set here.
         price: sessionPriceOverride(sessForm.price, scheduleFor.price, scheduleIsWixEvent),
+        // 00292: a trial session (never on a Wix-linked activity, whose sessions are Wix's).
+        is_trial: !scheduleIsWix && sessForm.trial,
         ...sessPolicyPayload(sessForm.policy),
       };
     });
@@ -1084,7 +1088,7 @@ export default function ActivitiesPage() {
     setSessForm({
       date: '', time: '', duration: sessForm.duration, capacity: sessForm.capacity,
       weekdays: [], weeks: '1', customDates: [],
-      teacher: sessForm.teacher, studio: sessForm.studio, price: sessForm.price,
+      teacher: sessForm.teacher, studio: sessForm.studio, price: sessForm.price, trial: sessForm.trial,
       policy: sessForm.policy,
     });
     setCustomDateDraft('');
@@ -1114,6 +1118,7 @@ export default function ActivitiesPage() {
       teacher: s.teacher_name ?? '',
       studio: s.studio ?? '',
       price: s.price != null ? String(s.price) : '',
+      trial: !!s.is_trial,
       location: s.location_id ?? scheduleFor?.location_id ?? '',
       locationWas: s.location_id ?? scheduleFor?.location_id ?? '',
       policy: {
@@ -1190,6 +1195,8 @@ export default function ActivitiesPage() {
       // activity price change carries this session with it.
       // A term session's price is set by its term, so it is never written from here.
       ...(isTermSession(id) ? {} : { price: sessionPriceOverride(sessEditForm.price, scheduleFor.price, scheduleIsWixEvent) }),
+      // 00292: only a session outside a term can be a trial (a term has its own trial).
+      ...(isTermSession(id) ? {} : { is_trial: sessEditForm.trial }),
       // The venue is written only when the vendor picked a different one: notify_session_rescheduled
       // (00209) tells every booked family about a location_id change, so rewriting an unchanged
       // venue (null -> the activity's own) would send them an empty "details changed" notice.
@@ -4063,6 +4070,15 @@ export default function ActivitiesPage() {
                     disabled={scheduleIsWixEvent}
                   />
                 </div>
+                {!scheduleIsWix && (
+                  <div className="col-span-2 flex items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-2.5">
+                    <div>
+                      <div className="text-[13px] font-semibold text-gray-700">Trial session</div>
+                      <div className="text-xs text-gray-500">Parents see it as a trial. Each child can have one trial with you, here or in a term, and pays the price above. Packs and make-up credit can’t be used on it.</div>
+                    </div>
+                    <Switch checked={sessForm.trial} onCheckedChange={(v) => setSessForm({ ...sessForm, trial: v })} aria-label="Trial session" />
+                  </div>
+                )}
                 {/* Recurrence — two independent controls (which weekdays, and
                     for how many weeks), plus a "Custom dates" escape hatch so a
                     term that doesn't fit a clean weekly pattern isn't forced
@@ -4297,6 +4313,15 @@ export default function ActivitiesPage() {
                             disabled={scheduleIsWixEvent || !!s.term_slot_id}
                           />
                         </label>
+                        {!s.term_slot_id && (
+                          <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2">
+                            <div>
+                              <div className="text-xs font-medium text-gray-700">Trial session</div>
+                              <div className="text-xs text-gray-500">Parents see it as a trial. Each child can have one trial with you, here or in a term, and pays the price above. Packs and make-up credit can’t be used on it.</div>
+                            </div>
+                            <Switch checked={sessEditForm.trial} onCheckedChange={(v) => setSessEditForm({ ...sessEditForm, trial: v })} aria-label="Trial session" />
+                          </div>
+                        )}
                       </div>
                       )}
                       <SessionPolicyEditor policy={sessEditForm.policy} onChange={(p) => setSessEditForm({ ...sessEditForm, policy: p })} />
@@ -4332,6 +4357,9 @@ export default function ActivitiesPage() {
                             <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
                               {termNameOfSlot(s.term_slot_id) ? `Term · ${termNameOfSlot(s.term_slot_id)}` : 'Term'}
                             </span>
+                          )}
+                          {s.is_trial && (
+                            <span className="rounded-full bg-pink-100 px-2 py-0.5 text-[10px] font-semibold text-[#C90044]">Trial</span>
                           )}
                         </div>
                         <div className="text-xs text-gray-500">

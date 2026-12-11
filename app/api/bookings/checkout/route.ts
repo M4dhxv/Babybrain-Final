@@ -122,6 +122,19 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'This class is free — no payment needed' }, { status: 400 });
   }
 
+  // A trial session (00292) is paid at its own price: make-up credit is not spent on one. Read apart
+  // from the session above so a database without the column yet still takes payment.
+  if (body.use_credit) {
+    const { data: trialRow } = await admin
+      .from('activity_sessions')
+      .select('is_trial')
+      .eq('id', booking.session_id)
+      .maybeSingle();
+    if ((trialRow as { is_trial?: boolean } | null)?.is_trial) {
+      return NextResponse.json({ error: 'Make-up credit can’t be used on a trial session.' }, { status: 400 });
+    }
+  }
+
   // Add-ons ticked alongside the booking (00273). Validated and priced here, before anything else is
   // touched, so a bad pick leaves the seats exactly as they were. They are headcount, not seats, so
   // they ride on this same checkout and never affect capacity.

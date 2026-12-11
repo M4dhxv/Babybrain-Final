@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Icon } from "./ui";
 import { isMultiDay, sgDateTime, sgTime } from "../lib/schedule";
 
-type Session = { id: string; starts_at: string; ends_at?: string | null; teacher_name?: string | null; studio?: string | null };
+type Session = { id: string; starts_at: string; ends_at?: string | null; teacher_name?: string | null; studio?: string | null; is_trial?: boolean };
 
 // Enough for a typical short run to show at once; a long-running class folds
 // the rest behind one line so the page doesn't turn into a wall of dates.
@@ -50,7 +50,8 @@ function groupByDay(sessions: Session[]): Day[] {
     }
     // One slot per session — two sessions at the same time (two teachers or
     // venues) stay two options instead of collapsing into one button.
-    d.slots.push({ id: s.id, time: sgTime(s.starts_at), who: [s.teacher_name, s.studio].filter(Boolean).join(" · ") });
+    // A session the vendor marked as a trial (00292) says so beside its teacher and room.
+    d.slots.push({ id: s.id, time: sgTime(s.starts_at), who: [s.is_trial ? "Trial" : null, s.teacher_name, s.studio].filter(Boolean).join(" · ") });
   }
   return days;
 }

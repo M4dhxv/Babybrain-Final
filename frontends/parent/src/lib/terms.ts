@@ -532,6 +532,26 @@ export function useTrialRemaining(activityId: string | null, childId: string | n
   return state;
 }
 
+/** For a session the vendor marked as a trial (00292): the child's trials with the vendor (term trials
+ *  included) against this activity's limit. Null while loading, or before the database knows trial sessions. */
+export function useSessionTrialRemaining(activityId: string | null, childId: string | null, enabled: boolean, signedIn: boolean) {
+  const [state, setState] = useState<{ used: number; limit: number } | null>(null);
+  useEffect(() => {
+    if (!enabled || !activityId || !signedIn) { setState(null); return; }
+    let stale = false;
+    setState(null);
+    db.rpc("session_trial_remaining", { p_activity_id: activityId, p_child_id: childId })
+      .single()
+      .then(({ data }) => {
+        if (stale || !data) return;
+        const d = data as { used: number; trial_limit: number };
+        setState({ used: d.used, limit: d.trial_limit });
+      });
+    return () => { stale = true; };
+  }, [activityId, childId, enabled, signedIn]);
+  return state;
+}
+
 /**
  * The parent's credit with this activity's vendor (00274): what is free to spend now (credit set
  * aside for a checkout in progress is left out) and when the soonest of it runs out. Null while
