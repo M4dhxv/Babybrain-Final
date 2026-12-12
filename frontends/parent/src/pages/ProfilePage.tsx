@@ -143,6 +143,8 @@ type CustomerBookingRow = {
   addons?: { id: string; name: string; quantity: number; unit_price_cents: number; person_names: string[]; person_ages?: Array<number | null>; kind?: "companion" | "additional" }[];
   // The free companion this class includes with each ticket, or null (00273).
   companion?: { count: number; type: CompanionType } | null;
+  // The vendor takes paid extra people on this class (switch on, with a price). Absent = no.
+  can_add_people?: boolean;
 };
 
 type BookingItem = {
@@ -216,6 +218,8 @@ type BookingItem = {
   addons: { id: string; seatBookingId: string; kind: "companion" | "additional"; addonName: string; quantity: number; personNames: string[]; personAges: Array<number | null> }[];
   /** Free companions this class includes with each ticket (00273), or null when it has none. */
   companion: { count: number; type: CompanionType } | null;
+  /** The vendor takes paid extra people on this class (00273); without it "Add a person" is not shown. */
+  canAddPeople: boolean;
 };
 /** A session the reschedule picker offers; `full` = not enough places for the whole party. */
 type ReschedSession = { id: string; starts_at: string; ends_at: string | null; teacher_name: string | null; studio: string | null; full: boolean };
@@ -2224,6 +2228,7 @@ export default function ProfilePage() {
                 (x.addons ?? []).map((a) => ({ id: a.id, seatBookingId: x.id, kind: a.kind === "companion" ? ("companion" as const) : ("additional" as const), addonName: a.name, quantity: a.quantity, personNames: a.person_names ?? [], personAges: a.person_ages ?? [] }))
               ),
               companion: r.companion ?? null,
+              canAddPeople: r.can_add_people === true,
             };
           })
         );
@@ -4680,7 +4685,7 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
                     <Icon name="people" className="h-3.5 w-3.5" /> {b.addons.some((a) => a.kind === "companion") ? "Edit companion" : "Add companion"}{b.companion.count > 1 ? "s" : ""}
                   </button>
                 )}
-                {b.status === "confirmed" && b.activityId && !b.isEvent && !b.isCourse && !b.isWixLinked && !b.packagePurchaseId && (
+                {b.status === "confirmed" && b.canAddPeople && b.activityId && !b.isEvent && !b.isCourse && !b.isWixLinked && !b.packagePurchaseId && (
                   <button
                     type="button"
                     onClick={() => setAddPeopleFor(b)}

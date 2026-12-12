@@ -100,6 +100,24 @@ async function companionActivities(admin: Admin, activityIds: string[]) {
   return out;
 }
 
+/** Which of these activities take paid extra people right now (00273): the vendor's switch is on AND at
+ *  least one price is active, the same two conditions the booking page and prepareAddonRows apply. Drives
+ *  "Add a person" in "My bookings". Fails closed: on any error the button is simply not offered. */
+async function additionalPeopleActivities(admin: Admin, activityIds: string[]) {
+  if (!activityIds.length) return new Set<string>();
+  const { data, error } = await (admin as unknown as SupabaseClient)
+    .from('activities')
+    .select('id, activity_addons!inner(id)')
+    .in('id', activityIds)
+    .eq('allow_additional_people', true)
+    .eq('activity_addons.active', true);
+  if (error) {
+    console.error('[customer/bookings] additional-people lookup failed', error.message);
+    return new Set<string>();
+  }
+  return new Set(((data ?? []) as Array<{ id: string }>).map((r) => r.id));
+}
+
 /** The ticket each seat of a Wix Events order holds (number + permanent QR
  *  target), keyed by booking id. A seat is one `bookings` row per ticket, and
  *  neither side can address the other individually, so they pair by sorted
@@ -426,6 +444,7 @@ export async function GET(request: Request) {
     return at < bt ? 1 : at > bt ? -1 : 0;
   });
   const allIds = rows.map((r) => r.id);
+  const activityIds = [...new Set(rows.map((r) => r.activity_sessions?.activity_id).filter((id): id is string => !!id))];
 
   // These read completely disjoint tables and never touch each other's
   // results, so they run together rather than one after the other. Which
@@ -434,7 +453,7 @@ export async function GET(request: Request) {
   // matches a waitlisted one (active-only, isActive above always keeps
   // waitlisted rows out of history) — running either for the scope that
   // can't use it would just be a wasted round trip.
-  const [redeemedByToken, autoCompensated, { claimable, openFree, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity] = await Promise.all([
+  const [redeemedByToken, autoCompensated, { claimable, openFree, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity, addPeopleActivities] = await Promise.all([
     redeemedTokensFor(admin, allIds),
     scope === 'history' ? autoCompensatedFor(admin, allIds) : Promise.resolve(new Set<string>()),
     scope === 'active'
@@ -444,7 +463,9 @@ export async function GET(request: Request) {
     eventAccessFor(admin, user.id, rows),
     termKindsFor(admin, allIds),
     addonsFor(admin, allIds),
-    companionActivities(admin, [...new Set(rows.map((r) => r.activity_sessions?.activity_id).filter((id): id is string => !!id))]),
+    companionActivities(admin, activityIds),
+    // Only an upcoming booking can take extra people, so history never needs this.
+    scope === 'active' ? additionalPeopleActivities(admin, activityIds) : Promise.resolve(new Set<string>()),
   ]);
 
   const bookings = rows.map((r) => {
@@ -494,6 +515,8 @@ export async function GET(request: Request) {
       addons: addonsByBooking.get(r.id) ?? [],
       // The free companion this class includes with each ticket, or null (00273).
       companion: (sess?.activity_id && companionByActivity.get(sess.activity_id)) || null,
+      // Whether the vendor takes paid extra people on this class: shows "Add a person".
+      can_add_people: !!sess?.activity_id && addPeopleActivities.has(sess.activity_id),
       // A waitlisted booking with a seat waiting for it — show "Book now".
       can_claim: claimable.has(r.id),
       // The same on a free class, where "Book now" opens the booking page.
