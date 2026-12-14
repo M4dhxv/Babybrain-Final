@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin';
+import { oneMapSearch } from '@/lib/onemap';
 
 /**
  * Create a directory vendor by hand, from /admin.
@@ -130,35 +131,27 @@ const MAX_AGE_MONTHS = 132;
 type Coords = { lat: number; lng: number } | null;
 
 /**
- * OneMap (data.gov.sg), no API key. Returns null rather than throwing — a
- * vendor that can't be placed is still worth creating, and the warning tells
- * the founder to add a postal code.
+ * OneMap (needs a OneMap token, see lib/onemap.ts). Returns null rather than
+ * throwing — a vendor that can't be placed is still worth creating, and the
+ * warning tells the founder to add a postal code.
  */
-async function oneMapSearch(term: string): Promise<Coords> {
+async function oneMapCoords(term: string): Promise<Coords> {
   if (!term?.trim()) return null;
-  const url =
-    'https://www.onemap.gov.sg/api/common/elastic/search' +
-    `?searchVal=${encodeURIComponent(term.trim())}&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000) }).then((r) => r.json());
-    const hit = res?.results?.[0];
-    if (!hit?.LATITUDE || !hit?.LONGITUDE) return null;
-    const lat = Number(hit.LATITUDE);
-    const lng = Number(hit.LONGITUDE);
-    // Reject anything outside Singapore — OneMap will happily match a
-    // same-named street elsewhere and drop a pin in the sea.
-    if (!(lat > 1.15 && lat < 1.48 && lng > 103.5 && lng < 104.15)) return null;
-    return { lat, lng };
-  } catch {
-    return null;
-  }
+  const hit = (await oneMapSearch(term, 8000))?.results[0];
+  if (!hit?.LATITUDE || !hit?.LONGITUDE) return null;
+  const lat = Number(hit.LATITUDE);
+  const lng = Number(hit.LONGITUDE);
+  // Reject anything outside Singapore — OneMap will happily match a
+  // same-named street elsewhere and drop a pin in the sea.
+  if (!(lat > 1.15 && lat < 1.48 && lng > 103.5 && lng < 104.15)) return null;
+  return { lat, lng };
 }
 
 /** Postal code is authoritative; fall back to the address, then the name. */
 export async function geocode(parts: (string | null | undefined)[]): Promise<Coords> {
   for (const p of parts) {
     if (!p?.trim()) continue;
-    const hit = await oneMapSearch(p);
+    const hit = await oneMapCoords(p);
     if (hit) return hit;
   }
   return null;

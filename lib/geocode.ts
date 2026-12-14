@@ -1,29 +1,18 @@
-/** Singapore postal code → coordinates via OneMap (free, no API key). */
+import { oneMapSearch, type OneMapResult } from './onemap';
+
+/** Singapore postal code → coordinates via OneMap (needs a OneMap token, see lib/onemap.ts). */
 export async function geocodePostalCode(postalCode: string): Promise<{
   latitude: number;
   longitude: number;
   address: string | null;
 } | null> {
-  const url =
-    'https://www.onemap.gov.sg/api/common/elastic/search' +
-    `?searchVal=${encodeURIComponent(postalCode)}&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-
-  try {
-    const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      results?: { LATITUDE: string; LONGITUDE: string; ADDRESS?: string }[];
-    };
-    const hit = data.results?.[0];
-    if (!hit) return null;
-    return {
-      latitude: parseFloat(hit.LATITUDE),
-      longitude: parseFloat(hit.LONGITUDE),
-      address: hit.ADDRESS ?? null,
-    };
-  } catch {
-    return null;
-  }
+  const data = await oneMapSearch(postalCode);
+  const hit = data?.results[0];
+  if (!hit) return null;
+  const latitude = parseFloat(hit.LATITUDE);
+  const longitude = parseFloat(hit.LONGITUDE);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  return { latitude, longitude, address: hit.ADDRESS ?? null };
 }
 
 export interface AddressGeocode {
@@ -32,13 +21,7 @@ export interface AddressGeocode {
   longitude: number;
 }
 
-interface OneMapHit {
-  BLK_NO?: string;
-  ROAD_NAME?: string;
-  POSTAL?: string;
-  LATITUDE: string;
-  LONGITUDE: string;
-}
+type OneMapHit = OneMapResult;
 
 /** Which OneMap result, if any, is safely THE place a street address names. A wrong place is worse than none
  *  (it puts a class on someone else's map pin), so a hit is only taken when OneMap found exactly one, or when
@@ -92,15 +75,6 @@ export async function geocodeVenue(address: string | null, postalCode: string | 
 export async function geocodeAddress(address: string): Promise<AddressGeocode | null> {
   const query = address.replace(/,?\s*singapore(\s+\d{6})?\s*$/i, '').trim();
   if (!query) return null;
-  const url =
-    'https://www.onemap.gov.sg/api/common/elastic/search' +
-    `?searchVal=${encodeURIComponent(query)}&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-  try {
-    const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { found?: number; results?: OneMapHit[] };
-    return pickAddressHit(query, data.found ?? 0, data.results ?? []);
-  } catch {
-    return null;
-  }
+  const data = await oneMapSearch(query);
+  return data ? pickAddressHit(query, data.found, data.results) : null;
 }
