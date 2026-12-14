@@ -13,16 +13,43 @@
  * and north so this should show up" report.
  *
  * Postal code is tried first (exact in Singapore), then the free-text address.
- * No API key needed.
+ *
+ * OneMap's Search API needs a token since Dec 2026 (it answers 401 without
+ * one, which is what left every venue saved from 2 Dec on without a pin). Set
+ * ONEMAP_EMAIL + ONEMAP_PASSWORD (or a pasted ONEMAP_TOKEN) in .env.local.
+ *
+ *   --since=2026-12-01   only venues created on or after that date
+ *
+ * With --live it also copies the new coordinates onto the activities held at
+ * each venue (activities.latitude/longitude are denormalised from the venue)
+ * and gives a provider with no pin of its own its primary venue's.
  */
 import postgres from 'postgres';
 import { parseDbUrl } from '../lib/db-url.mjs';
 
 process.loadEnvFile('.env.local');
 const LIVE = process.argv.includes('--live');
+const SINCE = process.argv.find((a) => a.startsWith('--since='))?.slice(8) ?? null;
 const sql = postgres({ ...parseDbUrl(process.env.SUPABASE_DB_URL), ...{ prepare: false } });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function getToken() {
+  if (process.env.ONEMAP_EMAIL && process.env.ONEMAP_PASSWORD) {
+    const r = await fetch('https://www.onemap.gov.sg/api/auth/post/getToken', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: process.env.ONEMAP_EMAIL.trim(), password: process.env.ONEMAP_PASSWORD }),
+    });
+    if (!r.ok) throw new Error(`OneMap getToken HTTP ${r.status}`);
+    const j = await r.json();
+    if (!j.access_token) throw new Error('OneMap getToken returned no access_token');
+    return j.access_token;
+  }
+  if (process.env.ONEMAP_TOKEN) return process.env.ONEMAP_TOKEN.trim();
+  throw new Error('Set ONEMAP_EMAIL + ONEMAP_PASSWORD (or ONEMAP_TOKEN) in .env.local: OneMap search needs a token.');
+}
+const TOKEN = await getToken();
 
 async function onemap(query) {
   const url =
@@ -31,7 +58,7 @@ async function onemap(query) {
   // OneMap throttles aggressively; on the first pass a third of the failures
   // were 429s rather than genuine misses, so back off and retry.
   for (let attempt = 1; attempt <= 4; attempt++) {
-    const r = await fetch(url);
+    const r = await fetch(url, { headers: { Authorization: TOKEN } });
     if (r.status === 429) {
       await sleep(1500 * attempt);
       continue;
@@ -52,7 +79,8 @@ const rows = await sql`
   select l.id, l.name, l.address, l.postal_code, p.business_name
     from provider_locations l
     join providers p on p.id = l.provider_id
-   where l.latitude is null or l.longitude is null
+   where (l.latitude is null or l.longitude is null)
+     and (${SINCE}::date is null or l.created_at >= ${SINCE}::date)
    order by p.business_name, l.name`;
 
 console.log(`${rows.length} location(s) without coordinates\n`);
@@ -104,17 +132,33 @@ if (LIVE && updates.length) {
                      region = coalesce(region, public.sg_region(null, ${u.lat}, ${u.lng}))
                where id = ${u.id}`;
   }
-  // A provider with no pin of its own can borrow its primary venue's.
+  // The activities held at these venues carry a copy of the venue's coordinates
+  // (distance sort and radius filter read it). The provider_locations_sync_
+  // activities_trg trigger normally copies them on the update above, so this
+  // usually finds nothing to do; it stays as a safety net.
+  const ids = updates.map((u) => u.id);
+  const acts = await sql`
+    update activities a
+       set latitude = l.latitude, longitude = l.longitude
+      from provider_locations l
+     where a.location_id = l.id
+       and l.id = any(${ids})
+       and (a.latitude is null or a.longitude is null)
+    returning a.id`;
+  // A provider with no pin of its own can borrow a venue's: its primary one
+  // when that is placed, else its first placed one (deterministically).
   await sql`
     update providers p
-       set latitude  = l.latitude,
-           longitude = l.longitude,
-           region    = coalesce(p.region, l.region)
-      from provider_locations l
-     where l.provider_id = p.id
-       and p.latitude is null
-       and l.latitude is not null`;
-  console.log(`\nWrote ${updates.length} location(s), and backfilled provider pins from them.`);
+       set (latitude, longitude, region) = (
+             select l.latitude, l.longitude, coalesce(p.region, l.region)
+               from provider_locations l
+              where l.provider_id = p.id and l.latitude is not null and l.longitude is not null
+              order by l.is_primary desc, l.created_at
+              limit 1)
+     where p.latitude is null
+       and exists (select 1 from provider_locations l
+                    where l.provider_id = p.id and l.latitude is not null and l.longitude is not null)`;
+  console.log(`\nWrote ${updates.length} location(s) and ${acts.length} activity pin(s), and backfilled provider pins from them.`);
 } else {
   console.log(`\nDRY RUN — nothing written. Re-run with --live.`);
 }
