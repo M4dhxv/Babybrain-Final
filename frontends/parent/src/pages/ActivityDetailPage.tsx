@@ -646,6 +646,9 @@ export default function ActivityDetailPage() {
   const openSessions = sessions.filter((s) =>
     bookingOpen(s.starts_at, s.booking_cutoff_minutes ?? activity.booking_cutoff_minutes)
   );
+  // Packs can be spent on the vendor's ordinary dates outside a term even when the term itself
+  // doesn't take them (sheet 11 Dec row 103): those sessions aren't gated by the term.
+  const packsUsable = packagesOpen || openSessions.length > 0;
   const next = sessions[0];
   const nextMins = next
     ? Math.round((new Date(next.ends_at).getTime() - new Date(next.starts_at).getTime()) / 60000)
@@ -733,7 +736,7 @@ export default function ActivityDetailPage() {
   ];
   // Packs sit with the other ways to join (not in a card of their own) when the activity has terms.
   const offeringPacks: OfferingPack[] =
-    packagesOpen && activity.wix_service_type !== "COURSE"
+    packsUsable && activity.wix_service_type !== "COURSE"
       ? packs.map((p) => ({ id: p.id, name: p.name, sessions: p.credits, price: money(p.price_cents / 100) }))
       : [];
   // A private session at the customer's own home has no fixed address to
@@ -865,7 +868,7 @@ export default function ActivityDetailPage() {
               then Reviews. With no packs to show, sessions takes the full
               width rather than leaving a half-empty row. */}
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            <section className={`min-w-0 rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card${!showOfferings && (packs.length === 0 || !packagesOpen || activity.wix_service_type === "COURSE") ? " md:col-span-2" : ""}`}>
+            <section className={`min-w-0 rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card${!showOfferings && (packs.length === 0 || !packsUsable || activity.wix_service_type === "COURSE") ? " md:col-span-2" : ""}`}>
               <h2 className="mb-3 text-xl font-black">{activity.wix_service_type === "COURSE" ? "Course schedule" : showOfferings ? "Upcoming" : "Upcoming sessions"}</h2>
               {activity.wix_service_type === "COURSE" && sessions.length > 0 ? (
                 <>
@@ -934,7 +937,7 @@ export default function ActivityDetailPage() {
               </section>
             )}
 
-            {!showOfferings && packs.length > 0 && packagesOpen && activity.wix_service_type !== "COURSE" && (
+            {!showOfferings && packs.length > 0 && packsUsable && activity.wix_service_type !== "COURSE" && (
               <section className="rounded-[16px] border border-[#EBE3E5] bg-white p-5 shadow-card">
                 <h2 className="mb-3 text-xl font-black">Packages</h2>
                 <div className="grid gap-3">

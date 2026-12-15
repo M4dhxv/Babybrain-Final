@@ -1019,9 +1019,9 @@ export function headlineParts(h: Headline): { prefix: string; amount: string; un
 /* ── packages and terms ──
  *
  * An activity is closed to packages when it has terms switched on and none of
- * its terms that are still running accept package credits. Its sessions all
- * come from those terms (the Single sessions tab is locked), so a pack limited to
- * it could be bought but never spent. Mirrors activity_packages_open (00243). */
+ * its terms that are still running accept package credits: packs can't be spent on
+ * its term sessions, only on its ordinary dates outside the term (sheet 11 Dec row
+ * 103). Mirrors activity_packages_closed (00275). */
 export function packagesClosedActivityIds(terms: Term[], enabled: Record<string, boolean>): Set<string> {
   const byActivity = new Map<string, Term[]>();
   for (const t of terms) {
@@ -1361,6 +1361,34 @@ export async function vendorEnrolInTerm(slotIds: string[], parentId: string, chi
   return data as 'enrolled' | 'offered';
 }
 
+/** A child's age from their date of birth: "18 mo" under two, else "3 yr". */
+export const ageOf = (dob: string | null) => {
+  if (!dob) return null;
+  const b = new Date(dob);
+  const now = new Date();
+  const m = (now.getFullYear() - b.getFullYear()) * 12 + now.getMonth() - b.getMonth();
+  return m < 24 ? `${m} mo` : `${Math.floor(m / 12)} yr`;
+};
+
+/** Who a withdrawn place belonged to, so the vendor can tell families apart (sheet 7 Dec row 97). */
+export type WithdrawnFamily = { childName: string; childAge: string | null; parentName: string | null };
+
+/**
+ * The child (name, age) and parent of every enrolment on these terms, withdrawn ones included, keyed by
+ * enrolment id. Vendors cannot read the children table directly (so a withdrawal's own child lookup comes
+ * back empty), but the term roster (term_roster, security definer) gives them their own families.
+ */
+export async function fetchWithdrawnFamilies(termIds: string[]): Promise<Map<string, WithdrawnFamily>> {
+  const rosters = await Promise.all(
+    termIds.map((id) => db.rpc('term_roster', { p_term_id: id }).then(({ data }) => (data ?? []) as RosterRow[])),
+  );
+  const out = new Map<string, WithdrawnFamily>();
+  for (const r of rosters.flat()) {
+    out.set(r.enrolment_id, { childName: r.child_name, childAge: ageOf(r.child_dob), parentName: r.parent_name });
+  }
+  return out;
+}
+
 // ---- Withdrawals with no record of their own (issues 4 Dec) ----
 
 /** A place that ended early without a term_withdrawals record: the provider withdrew the family (the
@@ -1369,6 +1397,8 @@ export type OtherWithdrawal = {
   key: string;
   termName: string;
   childName: string | null;
+  /** The family's enrolments (two for a Flexible pair), to look them up in the roster. */
+  enrolmentIds: string[];
   byProvider: boolean;
   /** Make-up credit the family got back for the cancelled sessions (new tokens or returned credit), in cents. */
   creditCents: number;
@@ -1398,7 +1428,7 @@ export async function fetchOtherWithdrawals(termIds: string[], recordedEnrolment
   const places = new Map<string, OwEnrolment[]>();
   for (const e of enrolments) places.set(e.combo_id ?? e.id, [...(places.get(e.combo_id ?? e.id) ?? []), e]);
 
-  const found: { key: string; first: OwEnrolment; cancelled: OwSeat[]; total: number }[] = [];
+  const found: { key: string; first: OwEnrolment; list: OwEnrolment[]; cancelled: OwSeat[]; total: number }[] = [];
   for (const [key, list] of places) {
     if (list.some((e) => recordedEnrolments.has(e.id))) continue; // already listed from term_withdrawals
     const own = seats.filter((x) => list.some((e) => e.id === x.term_enrolment_id) && x.activity_sessions);
@@ -1410,7 +1440,7 @@ export async function fetchOtherWithdrawals(termIds: string[], recordedEnrolment
     const cancelled = own.filter((x) => x.status === 'cancelled' && x.activity_sessions!.starts_at > lastLive);
     // Same rule as the parent's Bookings: one cancelled last class is a cancelled class, not a withdrawal.
     if (live.length > 0 ? cancelled.length < 2 : cancelled.length === 0) continue;
-    found.push({ key, first: list[0], cancelled, total: own.length });
+    found.push({ key, first: list[0], list, cancelled, total: own.length });
   }
   if (found.length === 0) return [];
 
@@ -1429,6 +1459,7 @@ export async function fetchOtherWithdrawals(termIds: string[], recordedEnrolment
     key: f.key,
     termName: f.first.terms?.name ?? 'Term',
     childName: f.first.children?.name ?? null,
+    enrolmentIds: f.list.map((e) => e.id),
     byProvider: f.cancelled.some((x) => x.cancelled_by != null),
     creditCents: f.cancelled.reduce((n, x) => n + (credit.get(x.id) ?? 0), 0),
     sessionsCancelled: f.cancelled.length,

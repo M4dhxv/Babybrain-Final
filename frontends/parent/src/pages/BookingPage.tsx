@@ -1817,6 +1817,16 @@ export default function BookingPage() {
     if (!packagesOpen && bookMode === "package") { setBookMode("term"); setPayWith("single"); }
   }, [packagesOpen, bookMode]);
 
+  // A pack picked on the activity page of a term that doesn't take packs: it can only be spent on the
+  // vendor's dates outside the term, so open those (sheet 11 Dec row 103). Once, and not over a picked date.
+  const packToDates = useRef(false);
+  useEffect(() => {
+    if (packToDates.current || !wantPackId || wantSessionId || !termEligible || packagesOpen) return;
+    if (bookMode !== "term" || otherSessions.length === 0) return;
+    packToDates.current = true;
+    setBookMode("dates");
+  }, [wantPackId, wantSessionId, termEligible, packagesOpen, bookMode, otherSessions.length]);
+
   // A mode the term doesn't offer (or this child's trials are used up): back to
   // the whole term. A trial that's gone becomes a single session where singles
   // are on, e.g. a trial waiter who used their trial elsewhere while waiting.
@@ -2816,7 +2826,7 @@ export default function BookingPage() {
                         must apply here too — see checkout()/buyPack(). */}
                     {/* Only when there is a pack to buy here or pack credits of the parent's own: with
                         neither, "Select package" offered nothing but "Single session". */}
-                    {!termMode && !packagesNotOffered && !selectedIsTrial && packagesOpen && (packs.length > 0 || purchases.length > 0) && (!termFlow || (termOffer.packages && bookMode === "package")) && (
+                    {!termMode && !packagesNotOffered && !selectedIsTrial && (packagesOpen || datesMode) && (packs.length > 0 || purchases.length > 0) && (!termFlow || (termOffer.packages && bookMode === "package")) && (
                       <section>
                         <h3 className="mb-2 text-xl font-black">Select package</h3>
                         <p className="mb-4 text-sm font-semibold text-[#59658d]">Pay for this session on its own, or use a multi-session pack.</p>

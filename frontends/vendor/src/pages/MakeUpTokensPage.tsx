@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Gift, Pencil } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/auth/AuthProvider';
 import { useDeepLinkHighlight } from '@/lib/useDeepLinkHighlight';
@@ -42,6 +43,41 @@ type Token = {
   expiry_locked?: boolean;
 };
 
+/** Credit that paid for a booking and went back to its token when that booking was cancelled (00276
+ *  'returned' spends): one line per cancellation (sheet 7 Dec rows 100/101). Nothing new is issued, so
+ *  without this the token's balance went up with no trace of why. */
+type CreditReturn = { key: string; tokenId: string; at: string; cents: number; titles: string[]; sessionAt: string | null; sessions: number };
+type ReturnedSpend = {
+  token_id: string; amount_cents: number; returned_at: string | null;
+  bookings?: { activity_sessions: { starts_at: string; activities: { title: string } | null } | null } | null;
+};
+
+/** Plain array (the query cache keeps results as JSON), newest first. */
+async function fetchCreditReturns(providerId: string): Promise<CreditReturn[]> {
+  const read = (cols: string) =>
+    (supabase as unknown as SupabaseClient)
+      .from('make_up_token_spends').select(cols).eq('provider_id', providerId).eq('status', 'returned').limit(1000);
+  let { data, error } = await read('token_id, amount_cents, returned_at, bookings(activity_sessions(starts_at, activities(title)))');
+  if (error) ({ data, error } = await read('token_id, amount_cents, returned_at'));
+  const out = new Map<string, CreditReturn[]>();
+  if (error) return [];
+  for (const x of (data ?? []) as unknown as ReturnedSpend[]) {
+    if (!x.returned_at) continue;
+    const list = out.get(x.token_id) ?? [];
+    // The seats of one booking (or a whole term) come back in one transaction, so they share returned_at.
+    let line = list.find((l) => l.at === x.returned_at);
+    if (!line) { line = { key: `${x.token_id}:${x.returned_at}`, tokenId: x.token_id, at: x.returned_at, cents: 0, titles: [], sessionAt: null, sessions: 0 }; list.push(line); }
+    line.cents += x.amount_cents ?? 0;
+    line.sessions += 1;
+    const ses = x.bookings?.activity_sessions;
+    const title = ses?.activities?.title;
+    if (title && !line.titles.includes(title)) line.titles.push(title);
+    if (ses?.starts_at && (!line.sessionAt || ses.starts_at < line.sessionAt)) line.sessionAt = ses.starts_at;
+    out.set(x.token_id, list);
+  }
+  return [...out.values()].flat().sort((a, b) => b.at.localeCompare(a.at));
+}
+
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 // 'Redeemed' = fully spent (nothing left of it).
@@ -71,6 +107,15 @@ export default function MakeUpTokensPage() {
     },
   );
   const tokens = data ?? [];
+  const { data: returnsData } = useProviderQuery<CreditReturn[]>(
+    provider ? `make-up-returns:${provider.id}` : null,
+    () => fetchCreditReturns(provider!.id),
+  );
+  const returns = useMemo(() => {
+    const m = new Map<string, CreditReturn[]>();
+    for (const r of returnsData ?? []) m.set(r.tokenId, [...(m.get(r.tokenId) ?? []), r]);
+    return m;
+  }, [returnsData]);
   const [filter, setFilter] = useState<typeof statusFilters[number]>('All');
   const highlightId = useDeepLinkHighlight('token', !loading && tokens.length > 0, () => setFilter('All'));
 
@@ -270,6 +315,19 @@ export default function MakeUpTokensPage() {
                       )}
                     </div>
                   </div>
+                  {(returns.get(t.token_id) ?? []).map((r) => (
+                    <div key={r.key} className={cn(TOKEN_COLS, 'items-center bg-emerald-50/60 px-5 py-2 text-xs text-gray-600')}>
+                      <div className="font-medium text-emerald-800">↩ Credit returned</div>
+                      <div className="min-w-0 break-words">
+                        {r.titles.length ? r.titles.join(', ') : 'A booking'} cancelled
+                        {r.sessions > 1 ? ` · ${r.sessions} sessions` : r.sessionAt ? ` · ${fmtDate(r.sessionAt)}` : ''}
+                      </div>
+                      <div className="font-medium text-emerald-800">+{dollars(r.cents)}</div>
+                      <div>back in balance</div>
+                      <div>{fmtDate(r.at)}</div>
+                      <div />
+                    </div>
+                  ))}
                   {editingId === t.token_id && (
                     <div className="border-t border-gray-100 bg-gray-50 px-5 py-3">
                       <div className="flex flex-wrap items-center gap-2">

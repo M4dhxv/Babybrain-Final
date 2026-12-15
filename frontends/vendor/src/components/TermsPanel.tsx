@@ -17,8 +17,8 @@ import {
   saveTerm, slotDates, slotLabel, slotPatternDates, slotPrice, slotsClash, swapTermSlot, termStatus, useTerms, MAX_TERM_SESSIONS, MAX_TERM_WEEKS,
   fetchTermRoster, fetchTermSlotStats, nextTermFrom, openReenrolment, publicHolidaysIn, vendorWithdraw, SG_PUBLIC_HOLIDAYS,
   fetchTermWaitlist, fetchTermWaitlistCounts, offerSessionPlace, offerTermPlace, removeFromTermWaitlist, tellTermWaitlist,
-  fetchTermWithdrawals, fetchOtherWithdrawals, markTermRefund, slotOffersProblem, withdrawalNotice,
-  type OtherWithdrawal, type TermWithdrawal,
+  fetchTermWithdrawals, fetchOtherWithdrawals, fetchWithdrawnFamilies, markTermRefund, slotOffersProblem, withdrawalNotice,
+  type OtherWithdrawal, type TermWithdrawal, type WithdrawnFamily,
   type RosterRow, type SlotMode, type SlotStats, type Term, type TermSlot, type TermStatusKey, type TermWaitCount, type TermWaitRow, type WithdrawMode,
 } from '@/lib/termsPreview';
 import { familyLanes, keepFamilyTotal, sessionsPerSlot } from '@/lib/termSessions';
@@ -308,10 +308,12 @@ function GroupOffers({
 export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: string[]; showEmpty?: boolean }) {
   const [rows, setRows] = useState<TermWithdrawal[] | null>(null);
   const [others, setOthers] = useState<OtherWithdrawal[]>([]);
+  const [families, setFamilies] = useState<Map<string, WithdrawnFamily>>(new Map());
   const [fees, setFees] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const key = termIds.join(',');
   const load = () => {
+    fetchWithdrawnFamilies(termIds).then(setFamilies).catch(() => {});
     fetchTermWithdrawals(termIds)
       .catch(() => [] as TermWithdrawal[])
       .then(async (r) => {
@@ -334,6 +336,19 @@ export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: strin
   const due = rows.filter((r) => r.status === 'refund_due');
   const rest = rows.filter((r) => r.status !== 'refund_due');
   const usd = (n: number) => `SGD ${n.toFixed(2).replace(/\.00$/, '')}`;
+  // Who withdrew (sheet 7 Dec row 97): child, age and parent from the roster, so families can be told apart.
+  const familyOf = (enrolmentIds: string[]) => enrolmentIds.map((id) => families.get(id)).find(Boolean);
+  const who = (enrolmentIds: string[], childName: string | null) => {
+    const f = familyOf(enrolmentIds);
+    const child = f?.childName ?? childName ?? 'A child';
+    return (
+      <>
+        {child}
+        {f?.childAge && <span className="font-normal text-gray-500"> ({f.childAge})</span>}
+        {f?.parentName && <span className="font-normal text-gray-500"> · Parent: {f.parentName}</span>}
+      </>
+    );
+  };
   const label = (r: TermWithdrawal) =>
     [mainLabel(r), r.makeUp > 0 ? `${usd(r.makeUp)} make-up tokens returned` : ''].filter(Boolean).join(' · ');
   const mainLabel = (r: TermWithdrawal) =>
@@ -370,7 +385,7 @@ export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: strin
           {due.map((r) => (
             <div key={r.id} className="rounded-xl border border-amber-300 bg-amber-50 p-4">
               <p className="text-[15px] font-bold text-amber-950">
-                Refund due: {usd(r.paid)} paid{r.childName ? ` for ${r.childName}` : ''} · {r.termName}
+                Refund due: {usd(r.paid)} paid for {who([r.enrolmentId], r.childName)} · {r.termName}
               </p>
               <p className="mt-0.5 text-[13px] font-semibold text-amber-900">
                 Refund what they paid less the fee Stripe kept on that payment (shown on the payment in your Stripe dashboard).
@@ -392,14 +407,14 @@ export function TermWithdrawals({ termIds, showEmpty = false }: { termIds: strin
         <ul className="mt-4 divide-y divide-gray-100 text-[14px]">
           {rest.slice(0, showEmpty ? rest.length : 8).map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <span className="font-semibold text-gray-800">{r.childName ?? 'A child'} · {r.termName}</span>
+              <span className="font-semibold text-gray-800">{who([r.enrolmentId], r.childName)} · {r.termName}</span>
               <span className="text-gray-600">{label(r)}</span>
             </li>
           ))}
           {others.map((o) => (
             <li key={o.key} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span className="font-semibold text-gray-800">
-                {o.childName ?? 'A child'} · {o.termName}
+                {who(o.enrolmentIds, o.childName)} · {o.termName}
                 <span className="ml-2 font-normal text-gray-500">{o.byProvider ? 'Withdrawn by you' : 'Withdrew'} · {o.sessionsCancelled} of {o.sessionsTotal} sessions cancelled</span>
               </span>
               <span className="text-gray-600">{o.creditCents > 0 ? `${usd(o.creditCents / 100)} back as make-up credit` : 'No refund'}</span>

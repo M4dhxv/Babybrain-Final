@@ -11,7 +11,7 @@ import { useProviderQuery } from '@/lib/useProviderQuery';
 import { apiPost, ApiError } from '@/lib/api';
 import { PublishedTermTools, TermWithdrawals } from '@/components/TermsPanel';
 import {
-  findParentByEmail, fmtRange, isFlexible, slotDates, slotLabel, termStatus, useTerms, vendorEnrolInTerm,
+  ageOf, findParentByEmail, fmtRange, isFlexible, slotDates, slotLabel, termStatus, useTerms, vendorEnrolInTerm,
   type FoundParent, type Term,
 } from '@/lib/termsPreview';
 
@@ -40,14 +40,6 @@ const describeError = (e: unknown, fallback: string): string => {
     return e.message || fallback;
   }
   return (e as { message?: string })?.message || fallback;
-};
-
-const ageOf = (dob: string | null) => {
-  if (!dob) return null;
-  const b = new Date(dob);
-  const now = new Date();
-  const m = (now.getFullYear() - b.getFullYear()) * 12 + now.getMonth() - b.getMonth();
-  return m < 24 ? `${m} mo` : `${Math.floor(m / 12)} yr`;
 };
 
 export default function TermEnrolmentsPage() {
@@ -304,11 +296,11 @@ function AddFamily({ term, onDone, onCancel }: { term: Term; onDone: () => void;
           <div className="space-y-2" role="radiogroup" aria-label="Payment">
             <label className="flex cursor-pointer items-start gap-2.5 text-sm">
               <input type="radio" name="add-paid" checked={paid === 'paid'} onChange={() => setPaid('paid')} className="mt-0.5 h-4 w-4 accent-[#FA4D8D]" />
-              <span><span className="font-semibold text-gray-900">Paid outside BabyBrain</span><br /><span className={hintCls}>Enrolled straight away at the term's price. The family gets the usual enrolment email.</span></span>
+              <span><span className="font-semibold text-gray-900">Paid outside BabyBrain</span><br /><span className={hintCls}>Enrolled immediately - the family receive a confirmation e-mail, see the booking on their profile and capacity is updated.</span></span>
             </label>
             <label className="flex cursor-pointer items-start gap-2.5 text-sm">
               <input type="radio" name="add-paid" checked={paid === 'link'} onChange={() => setPaid('link')} className="mt-0.5 h-4 w-4 accent-[#FA4D8D]" />
-              <span><span className="font-semibold text-gray-900">Send them a link to pay</span><br /><span className={hintCls}>They're emailed a link to enrol and pay by card. The place is theirs even if the slot fills up.</span></span>
+              <span><span className="font-semibold text-gray-900">Send them a link to pay</span><br /><span className={hintCls}>They're emailed a link to enrol and pay by card. Until they pay they show on the waitlist as 'Offered by you', and their place is held even if the slot fills up.</span></span>
             </label>
           </div>
         </>

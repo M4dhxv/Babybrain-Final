@@ -152,8 +152,9 @@ export default function PackagesPage() {
   }, [provider]);
   const packEligibleActivities = activities.filter((a) => !PACK_INELIGIBLE_WIX_TYPES.has(a.wix_service_type ?? ''));
   const packs = data?.packs ?? [];
-  // Activities whose terms don't accept packages (term enrolment, preview).
-  // They can't be picked for a pack, and packs already limited to them say so.
+  // Activities whose terms don't accept packages (term enrolment, preview). A pack can still be
+  // spent on their ordinary dates outside the term (sheet 11 Dec row 103), so they can be picked,
+  // and the pack says where it works.
   const terms = useTerms();
   const termsEnabled = useTermsEnabledMap();
   const closedToPacks = termsPreviewEnabled() ? packagesClosedActivityIds(terms, termsEnabled) : new Set<string>();
@@ -164,9 +165,7 @@ export default function PackagesPage() {
     const blocked = blockedFor(ids);
     if (blocked.length === 0) return null;
     const names = blocked.map(activityName).join(', ');
-    return blocked.length === (ids ?? []).length
-      ? `Parents can't use this pack anywhere right now: the terms on ${names} don't accept packages.`
-      : `Not usable at ${names}: ${blocked.length === 1 ? 'its' : 'their'} terms don't accept packages.`;
+    return `At ${names}, only usable on dates outside the term: ${blocked.length === 1 ? 'its' : 'their'} terms don't accept packages.`;
   };
   const purchases = data?.purchases ?? [];
 
@@ -721,8 +720,8 @@ export default function PackagesPage() {
                           panelWidth={320}
                         >
                           {packEligibleActivities.map((a) => (
-                            <Opt key={a.id} value={a.id} disabled={closedToPacks.has(a.id) && !packForm.activity_ids.includes(a.id)}>
-                              {closedToPacks.has(a.id) ? `${a.title} (terms don't accept packages)` : a.title}
+                            <Opt key={a.id} value={a.id}>
+                              {closedToPacks.has(a.id) ? `${a.title} (dates outside the term only)` : a.title}
                             </Opt>
                           ))}
                         </MultiSelectField>
@@ -747,7 +746,7 @@ export default function PackagesPage() {
                       {blockedNote(packForm.activity_ids) && (
                         <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-[13px] font-semibold text-amber-900">
                           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                          {blockedNote(packForm.activity_ids)} Remove {blockedFor(packForm.activity_ids).length === 1 ? 'it' : 'them'}, or open packages in that term.
+                          {blockedNote(packForm.activity_ids)} To use it on term sessions too, switch on Package credits in that term.
                         </p>
                       )}
                       {packConflicts.length > 0 && (

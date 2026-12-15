@@ -437,9 +437,13 @@ function NotificationRow({ n }: { n: NotifItem }) {
 
   return <div className={cardClass}>{body}</div>;
 }
+type TokenReturn = { key: string; at: string; cents: number; titles: string[]; sessions: number };
 type TokenItem = { id: string; status: string; amountCents: number; balanceCents: number; provider: string; activityTitle: string | null; created_at: string; expires_at: string | null; originSlug: string | null; childId: string | null;
   /** 00290: the credit for a whole term's cancelled sessions, held as one token: the term's name. */
   wholeTermName?: string | null;
+  /** Credit that paid for a booking and came back to this token when it was cancelled (00276 'returned'
+   *  spends), one line per cancellation, newest first (sheet 7 Dec rows 100/101). */
+  returns?: TokenReturn[];
   /** Where a token with no origin class can be spent: that provider's bookable classes. */
   redeemOptions: { slug: string; title: string }[] };
 type PackageItem = { id: string; name: string; provider: string; total: number; remaining: number; status: string; expiresAt: string | null; bookHref: string };
@@ -1277,6 +1281,21 @@ function TokenRow({ t }: { t: TokenItem }) {
         <span className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${tokenStatusStyle(t.status)}`}>{t.status}</span>
       </div>
     </div>
+      {(t.returns ?? []).length > 0 && (
+        <ul className="mt-2 space-y-2 pl-6">
+          {t.returns!.map((r) => (
+            <li key={r.key} className="flex items-center justify-between gap-3 rounded-[12px] border border-[#D7EFD2] bg-[#F7FDF5] px-4 py-3 text-sm">
+              <div className="min-w-0">
+                <p className="font-black text-[#3f4b78]">Credit returned {sgDay(r.at)}</p>
+                <p className="truncate font-semibold text-[#59658d]">
+                  {r.titles.length ? r.titles.join(", ") : "A booking"} cancelled{r.sessions > 1 ? ` · ${r.sessions} sessions` : ""} · back in your {t.provider} balance
+                </p>
+              </div>
+              <p className="flex-shrink-0 font-black text-palette-green">+{dollars(r.cents)}</p>
+            </li>
+          ))}
+        </ul>
+      )}
       {canChoose && choosing && (
         <div className="mt-2 rounded-[12px] border border-[#EBE3E5] bg-white p-4">
           <p className="mb-2 text-sm font-black">Choose a class from {t.provider} to spend this on</p>
@@ -2503,7 +2522,21 @@ export default function ProfilePage() {
       // Resolve the origin class from its booking — the slug so "Redeem" can
       // link to the booking page, the title so the card can lead with the
       // class name rather than just the provider.
-      const originIds = [...new Set(rows.map((r) => r.origin_booking_id).filter((x): x is string => !!x))];
+      // Credit that came back from a cancelled booking it paid for: the lot's balance goes up, but nothing
+      // new was issued, so it showed nowhere. Each cancellation becomes a line under its token.
+      const { data: spendRows } = rows.length
+        ? await (supabase as unknown as SupabaseClient)
+            .from("make_up_token_spends")
+            .select("token_id, amount_cents, returned_at, booking_id")
+            .eq("status", "returned")
+            .in("token_id", rows.map((r) => r.id))
+        : { data: [] };
+      const spends = ((spendRows ?? []) as Array<{ token_id: string; amount_cents: number; returned_at: string | null; booking_id: string | null }>)
+        .filter((x) => x.returned_at);
+      const originIds = [...new Set([
+        ...rows.map((r) => r.origin_booking_id),
+        ...spends.map((x) => x.booking_id),
+      ].filter((x): x is string => !!x))];
       const originByBooking = new Map<string, { slug: string | null; title: string | null }>();
       if (originIds.length) {
         // Via an RPC rather than a direct join: a session the vendor cancelled
@@ -2558,10 +2591,25 @@ export default function ProfilePage() {
           optionsByProvider.set(a.provider_id, list);
         }
       }
+      // One line per cancellation: the seats of one booking (or a whole term) come back in one transaction,
+      // so they share returned_at.
+      const returnsByToken = new Map<string, TokenReturn[]>();
+      for (const x of spends) {
+        const list = returnsByToken.get(x.token_id) ?? [];
+        let line = list.find((l) => l.at === x.returned_at);
+        if (!line) { line = { key: `${x.token_id}:${x.returned_at}`, at: x.returned_at!, cents: 0, titles: [], sessions: 0 }; list.push(line); }
+        line.cents += x.amount_cents ?? 0;
+        line.sessions += 1;
+        const title = x.booking_id ? originByBooking.get(x.booking_id)?.title ?? null : null;
+        if (title && !line.titles.includes(title)) line.titles.push(title);
+        returnsByToken.set(x.token_id, list);
+      }
+      for (const list of returnsByToken.values()) list.sort((a, b) => b.at.localeCompare(a.at));
       setTokens(
         rows.map((r) => {
           const origin = r.origin_booking_id ? originByBooking.get(r.origin_booking_id) ?? null : null;
           return {
+            returns: returnsByToken.get(r.id) ?? [],
             redeemOptions: liveOriginSlug(r) ? [] : optionsByProvider.get(r.provider_id) ?? [],
             id: r.id,
             status: r.status,
@@ -4317,8 +4365,10 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
       : cutoffPassed(b, b.cancelCutoffH)
         ? `The cancellation window for this session has closed — cancellations close ${hoursLabel(b.cancelCutoffH)} before the session.`
         : null;
+  // A single session bought on a term moves like any single session, under the activity's rules, but
+  // only to another date of the same term (00293, sheet 11 Dec row 104). Other term seats stay put.
   const reschedBlockReason = (b: BookingItem) =>
-    b.termKind
+    b.termKind && b.termKind !== "single"
       ? "Term sessions can't be moved online. Ask the provider if you need a different date."
       : b.isEvent
       ? "This is a ticketed event — it can't be rescheduled once booked. Contact the provider if you need help."
@@ -4458,6 +4508,41 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
       rows = (data ?? [])
         .filter((s) => !(s.wix_slot_key ?? "").startsWith("wixcourse:"))
         .map((s) => ({ ...s, full: s.wix_remaining_capacity != null && s.wix_remaining_capacity < seats }));
+    } else if (b.termKind === "single" && b.sessionId) {
+      // A term's single session (00293): other dates of the same term, in a group that sells singles at
+      // the same single price (the database refuses anything else).
+      type SlotOffer = { id: string; offer_single: boolean | null; single_price_cents: number | null };
+      const { data: cur } = await termsDb
+        .from("activity_sessions")
+        .select("term_slot_id, term_slots(term_id)")
+        .eq("id", b.sessionId)
+        .maybeSingle();
+      const here = cur as { term_slot_id: string | null; term_slots: { term_id: string } | null } | null;
+      const { data: termRow } = here?.term_slots?.term_id
+        ? await termsDb
+            .from("terms")
+            .select("allow_singles, single_price_cents, term_slots(id, offer_single, single_price_cents)")
+            .eq("id", here.term_slots.term_id)
+            .maybeSingle()
+        : { data: null };
+      const term = termRow as { allow_singles: boolean; single_price_cents: number | null; term_slots: SlotOffer[] } | null;
+      if (term && here?.term_slot_id) {
+        const priceOf = (sl: SlotOffer) => sl.single_price_cents ?? term.single_price_cents;
+        const mine = term.term_slots.find((sl) => sl.id === here.term_slot_id);
+        const okSlots = term.term_slots
+          .filter((sl) => (sl.offer_single ?? term.allow_singles) && mine && priceOf(sl) === priceOf(mine))
+          .map((sl) => sl.id);
+        const [{ data }, { data: slotDates }] = await Promise.all([
+          supabase.rpc("upcoming_activity_sessions", { p_activity_id: b.activityId, p_limit: 300 }),
+          okSlots.length
+            ? termsDb.from("activity_sessions").select("id").in("term_slot_id", okSlots).gte("starts_at", new Date().toISOString()).limit(1000)
+            : Promise.resolve({ data: [] }),
+        ]);
+        const allowed = new Set(((slotDates ?? []) as { id: string }[]).map((x) => x.id));
+        rows = (data ?? [])
+          .filter((x) => allowed.has(x.id))
+          .map((x) => ({ ...x, full: x.capacity != null && x.capacity < seats }));
+      }
     } else {
       // Same source and window as the activity page: paused and cancelled
       // sessions are already out, and `capacity` is the places still free.
