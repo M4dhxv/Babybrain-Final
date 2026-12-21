@@ -730,9 +730,19 @@ export default function ActivityDetailPage() {
     : `From ${money(otherLo)}`;
   const offeringOneOffs: OfferingOneOff[] = [
     ...(trialTerm ? [{ kind: "trial" as const, price: money(trialTerm.trialPrice), note: `Try a session before you enrol. ${trialTerm.trialLimit} per child.` }] : []),
-    ...(singleTerm ? [{ kind: "single" as const, price: money(singleTerm.singlePrice), note: "Pick one session and pay as you go." }] : []),
-    // The vendor's ordinary sessions outside the term (interim, 11 Dec), listed under "One-off sessions".
-    ...(openSessions.length > 0 ? [{ kind: "dates" as const, price: otherDatesPrice, note: `${openSessions.length} ${openSessions.length === 1 ? "date" : "dates"} outside the term, from ${sgDay(openSessions[0].starts_at)}. Pick one under One-off sessions.` }] : []),
+    // Sheet 15 Dec, row 118: the vendor's own dates outside the term are single sessions too, so they are
+    // listed with the term's single sessions (or as the single sessions, when the term sells none).
+    ...(singleTerm
+      ? [{
+          kind: "single" as const,
+          price: money(singleTerm.singlePrice),
+          note: openSessions.length > 0
+            ? `Pick one session and pay as you go. Also ${openSessions.length} other ${openSessions.length === 1 ? "date" : "dates"} from ${sgDay(openSessions[0].starts_at)}${otherDatesPrice ? ` (${otherDatesPrice})` : ""}, listed with the schedule under Single sessions.`
+            : "Pick one session and pay as you go.",
+        }]
+      : openSessions.length > 0
+      ? [{ kind: "dates" as const, price: otherDatesPrice, note: `Pick one session and pay as you go: ${openSessions.length} ${openSessions.length === 1 ? "date" : "dates"} from ${sgDay(openSessions[0].starts_at)}, listed with the schedule under Single sessions.` }]
+      : []),
   ];
   // Packs sit with the other ways to join (not in a card of their own) when the activity has terms.
   const offeringPacks: OfferingPack[] =
@@ -890,7 +900,7 @@ export default function ActivityDetailPage() {
                   {/* An activity can also run one-off sessions beside its terms (00275): they are listed here too. */}
                   {openSessions.length > 0 && (
                     <div className="mt-4">
-                      <h3 className="mb-2 font-black">One-off sessions</h3>
+                      <h3 className="mb-2 font-black">Single sessions</h3>
                       <SessionSchedule sessions={openSessions} durationMins={durationMins} selectedId={pickedSessionId} onSelect={setPickedSessionId} bookHref={bookHref} preferredSessionAt={preferredSessionAt} />
                     </div>
                   )}

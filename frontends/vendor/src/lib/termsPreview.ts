@@ -160,6 +160,11 @@ export type Term = {
   trialPrice: number;
   /** Most trial sessions one child may take with this vendor. */
   trialLimit: number;
+  /** How the limit counts (00295, sheet 11 Dec row 115): 'ever' = once per child with this vendor, shared
+   *  with every term and trial session; 'term' = afresh in this term. */
+  trialScope: 'ever' | 'term';
+  /** The database has trial_scope (00295), so it is saved. */
+  trialScopeKnown: boolean;
   /** Parents with a package can book individual sessions of this term with credits. */
   allowPackages: boolean;
   /** Taken off the 2nd and later child a parent enrols in this term (00244). */
@@ -219,6 +224,8 @@ export function normalizeTerm(t: Term): Term {
     slotMode: t.slotMode ?? 'simple',
     groups,
     trialLimit: t.trialLimit ?? 1,
+    trialScope: t.trialScope ?? 'ever',
+    trialScopeKnown: t.trialScopeKnown ?? false,
     siblingDiscountPct: t.siblingDiscountPct ?? 0,
     previousTermId: t.previousTermId ?? null,
     priorityUntil: t.priorityUntil ?? null,
@@ -281,6 +288,7 @@ type TermRow = {
   allow_trial: boolean;
   trial_price_cents: number;
   trial_limit: number;
+  trial_scope?: 'ever' | 'term';
   allow_packages: boolean;
   sibling_discount_pct: number | null;
   previous_term_id: string | null;
@@ -315,6 +323,8 @@ function fromRow(r: TermRow): Term {
     allowTrial: r.allow_trial,
     trialPrice: toDollars(r.trial_price_cents),
     trialLimit: r.trial_limit,
+    trialScope: r.trial_scope ?? 'ever',
+    trialScopeKnown: 'trial_scope' in r,
     allowPackages: r.allow_packages,
     siblingDiscountPct: r.sibling_discount_pct ?? 0,
     previousTermId: r.previous_term_id,
@@ -387,6 +397,8 @@ const termFields = (t: Term) => ({
   allow_trial: t.slots.some((s) => s.offerTrial),
   trial_price_cents: toCents(Math.min(...t.slots.filter((s) => s.offerTrial).map((s) => s.trialPrice), t.slots.some((s) => s.offerTrial) ? Infinity : t.trialPrice)),
   trial_limit: Math.min(10, Math.max(1, t.trialLimit)),
+  // 00295: only sent once the database has the column, or when the vendor chose "each term".
+  ...(t.trialScopeKnown || t.trialScope === 'term' ? { trial_scope: t.trialScope } : {}),
   allow_packages: t.slots.some((s) => s.offerPackage),
   sibling_discount_pct: Math.min(100, Math.max(0, Math.round(t.siblingDiscountPct || 0))),
   previous_term_id: t.previousTermId,
@@ -565,17 +577,45 @@ export async function saveTerm(t: Term): Promise<void> {
   await refreshTerms();
 }
 
-/** A draft is deleted; a published term is archived (its sessions and any
- *  bookings stay, and it stops taking enrolments). */
-export async function deleteTerm(id: string): Promise<'deleted' | 'archived'> {
+/** A draft is deleted. A published term (00295, sheet 15 Dec row 117) has every session still to come
+ *  cancelled, as cancelling each class would (families are told and get make-up credit, one token for a
+ *  whole-term place), and is then archived. */
+export async function deleteTerm(id: string): Promise<{ how: 'deleted' } | { how: 'cancelled'; sessions: number; bookings: number }> {
   const t = cache.find((x) => x.id === id);
-  const archived = t?.status === 'published';
-  const { error } = archived
-    ? await db.from('terms').update({ status: 'archived' }).eq('id', id)
-    : await db.from('terms').delete().eq('id', id);
+  if (t?.status === 'published') {
+    const { data, error } = await db.rpc('vendor_delete_term', { p_term_id: id });
+    if (error) throw error;
+    await refreshTerms();
+    const r = (data ?? {}) as { sessions?: number; bookings?: number };
+    return { how: 'cancelled', sessions: Number(r.sessions ?? 0), bookings: Number(r.bookings ?? 0) };
+  }
+  const { error } = await db.from('terms').delete().eq('id', id);
   if (error) throw error;
   await refreshTerms();
-  return archived ? 'archived' : 'deleted';
+  return { how: 'deleted' };
+}
+
+/** What deleting a published term would cancel: its sessions still to come, and the families booked on them. */
+export async function termDeleteImpact(term: Pick<Term, 'slots'>): Promise<{ sessions: number; families: number }> {
+  const slotIds = term.slots.map((s) => s.id);
+  if (slotIds.length === 0) return { sessions: 0, families: 0 };
+  const { data: sessions, error } = await db
+    .from('activity_sessions')
+    .select('id')
+    .in('term_slot_id', slotIds)
+    .gt('starts_at', new Date().toISOString())
+    .neq('status', 'cancelled');
+  if (error) throw error;
+  const ids = ((sessions ?? []) as { id: string }[]).map((x) => x.id);
+  if (ids.length === 0) return { sessions: 0, families: 0 };
+  const { data: seats, error: e2 } = await db
+    .from('bookings')
+    .select('user_id, guest_name')
+    .in('session_id', ids)
+    .in('status', ['pending', 'confirmed', 'waitlisted']);
+  if (e2) throw e2;
+  const families = new Set(((seats ?? []) as { user_id: string | null; guest_name: string | null }[]).map((b) => b.user_id ?? `guest:${b.guest_name}`));
+  return { sessions: ids.length, families: families.size };
 }
 
 /* ── a published term's sessions, as the schedule screens see them ── */
@@ -785,6 +825,8 @@ export function blankTerm(activityId: string, defaults: { price?: number | null;
     allowTrial: false,
     trialPrice: defaults.price != null ? Math.round(defaults.price / 2) : 0,
     trialLimit: 1,
+    trialScope: 'ever',
+    trialScopeKnown: false,
     allowPackages: true,
     siblingDiscountPct: 0,
     previousTermId: null,
@@ -1044,6 +1086,8 @@ export type RosterRow = {
   child_dob: string | null;
   parent_name: string | null;
   parent_email: string | null;
+  /** The parent's account, for "Message" on the roster (sheet 7 Dec, row 108). Read from term_enrolments. */
+  user_id: string | null;
   price_cents: number;
   sessions: number;
   sessions_left: number;
@@ -1065,9 +1109,13 @@ export type SlotStats = {
 export async function fetchTermRoster(termId: string): Promise<RosterRow[]> {
   const { data, error } = await db.rpc('term_roster', { p_term_id: termId });
   if (error) throw error;
-  const { data: links } = await db.from('term_enrolments').select('id, combo_id').eq('term_id', termId);
-  const combo = new Map(((links ?? []) as { id: string; combo_id: string | null }[]).map((l) => [l.id, l.combo_id]));
-  return ((data ?? []) as RosterRow[]).map((r) => ({ ...r, combo_id: combo.get(r.enrolment_id) ?? null }));
+  const { data: links } = await db.from('term_enrolments').select('id, combo_id, user_id').eq('term_id', termId);
+  const byId = new Map(((links ?? []) as { id: string; combo_id: string | null; user_id: string | null }[]).map((l) => [l.id, l]));
+  return ((data ?? []) as RosterRow[]).map((r) => ({
+    ...r,
+    combo_id: byId.get(r.enrolment_id)?.combo_id ?? null,
+    user_id: byId.get(r.enrolment_id)?.user_id ?? null,
+  }));
 }
 
 /** Move a family to another slot of the same group; their remaining sessions

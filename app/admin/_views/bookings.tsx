@@ -34,8 +34,10 @@ type Filters = {
   q: string; vendor: string; activity: string; pay: string; date_by: string; from: string; to: string;
   price_min: string; price_max: string; postal: string; status: string; test: string; hide_abandoned: string;
 };
-/** Out of the box the list shows bookings paid for or covered by a credit or token; manual roster entries are opt-in. */
-const DEFAULT_PAY = 'amount,credit,token';
+/** Out of the box the list shows bookings paid for, covered by a credit or token, or free (free trials and $0 classes:
+ *  sheet 11 Dec, row 113, they were hidden until "Free" was ticked); abandoned checkouts and manual roster entries are
+ *  opt-in. */
+const DEFAULT_PAY = 'amount,credit,token,free';
 const NO_FILTERS: Filters = { q: '', vendor: '', activity: '', pay: DEFAULT_PAY, date_by: 'class', from: '', to: '', price_min: '', price_max: '', postal: '', status: '', test: 'hide', hide_abandoned: '' };
 // hide_abandoned has no control of its own: Metrics links switch it on and a chip under the filters shows it.
 const ADVANCED: (keyof Filters)[] = ['price_min', 'price_max', 'postal', 'status', 'test'];

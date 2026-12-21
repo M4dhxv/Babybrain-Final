@@ -62,6 +62,8 @@ const ALLOWED = new Set([
   'withdraw_from_term', 'vendor_withdraw_from_term', 'term_roster', 'term_slot_stats', 'open_reenrolment', 'activities_with_live_terms',
   // 00288: a vendor (owner or manager) looks a parent up by exact email and adds a family to a term.
   'vendor_find_parent', 'vendor_enrol_in_term',
+  // 00295: a vendor (owner or manager) deletes a published term; it checks the caller.
+  'vendor_delete_term',
   // 00259: a parent leaving their own unpaid waitlist place on a term session.
   'leave_term_waitlist',
   // 00260: the parent's own term place waitlist; each checks the caller.

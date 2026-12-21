@@ -95,6 +95,11 @@ export function BookModeChoice({
   const showTrial = offer.trial && trialLeft > 0;
   const trialUsedUp = offer.trial && trialLeft === 0;
   const showSingle = offer.single && !showTrial;
+  // Sheet 15 Dec, row 118: the vendor's own dates outside the term are single sessions too. With the term's
+  // single sessions on, they are one "Single session" choice (the date picker lists both); otherwise they
+  // are the "Single session" choice on their own.
+  const hasOther = !!otherDates && otherDates.count > 0;
+  const singleMerged = showSingle && hasOther;
 
   return (
     <section>
@@ -147,10 +152,15 @@ export function BookModeChoice({
           </button>
         )}
         {showSingle && (
-          <button type="button" aria-pressed={mode === "single"} onClick={() => onModeChange("single")} className={card("single")}>
+          <button type="button" aria-pressed={mode === "single" || (singleMerged && mode === "dates")} onClick={() => onModeChange("single")} className={card(singleMerged && mode === "dates" ? "dates" : "single")}>
             <span className="font-black text-[#34406f]">Single session</span>
             <span className="mt-1 block text-sm font-semibold text-[#59658d]">Pick one session and pay as you go</span>
             {price != null && <span className="mt-2 block text-lg font-black text-baby-cta">${price}<span className="ml-1 text-sm font-semibold text-[#697390]">per session</span></span>}
+            {singleMerged && (
+              <span className="mt-1 block text-xs font-bold text-[#7A5BB5]">
+                + {otherDates!.count} other {otherDates!.count === 1 ? "date" : "dates"} from {sgDay(otherDates!.from)}{otherDates!.price ? ` · ${otherDates!.price}` : ""}
+              </span>
+            )}
           </button>
         )}
         {offer.packages && (
@@ -160,16 +170,16 @@ export function BookModeChoice({
             <span className="mt-2 block text-sm font-black text-baby-cta">Any session of the term</span>
           </button>
         )}
-        {otherDates && otherDates.count > 0 && (
+        {hasOther && !singleMerged && (
           <button type="button" aria-pressed={mode === "dates"} onClick={() => onModeChange("dates")} className={card("dates")}>
             <span className="flex items-center justify-between gap-2">
-              <span className="font-black text-[#34406f]">Other dates</span>
+              <span className="font-black text-[#34406f]">Single session</span>
               <span className="rounded-full bg-[#F4F0FA] px-2 py-0.5 text-[11px] font-black text-[#7A5BB5]">
-                {otherDates.count} {otherDates.count === 1 ? "date" : "dates"}
+                {otherDates!.count} {otherDates!.count === 1 ? "date" : "dates"}
               </span>
             </span>
-            <span className="mt-1 block text-sm font-semibold text-[#59658d]">Sessions outside the term, from {sgDay(otherDates.from)}</span>
-            {otherDates.price && <span className="mt-2 block text-lg font-black text-baby-cta">{otherDates.price}</span>}
+            <span className="mt-1 block text-sm font-semibold text-[#59658d]">Pick one session and pay as you go, from {sgDay(otherDates!.from)}</span>
+            {otherDates!.price && <span className="mt-2 block text-lg font-black text-baby-cta">{otherDates!.price}</span>}
           </button>
         )}
       </div>
@@ -460,7 +470,17 @@ export function TermComboPicker({
 
 /** `spots`, when known: places still free on each of `dates` (null = no limit).
  *  A full date can still be picked; booking it joins that session's waitlist. */
-export type PickerGroup = { key: string; label: string; venue?: string | null; dates: string[]; spots?: (number | null)[] };
+export type PickerGroup = {
+  key: string;
+  label: string;
+  venue?: string | null;
+  dates: string[];
+  spots?: (number | null)[];
+  /** A line under each date, e.g. its own price or "Trial" (the "Other dates" group, sheet 15 Dec row 118). */
+  notes?: (string | null)[];
+  /** Shown under the group's name instead of "N sessions to choose from". */
+  hint?: string;
+};
 
 export function TermSessionPicker({
   groups, groupIdx, onGroupChange, from = 0, selected, onSelect,
@@ -477,6 +497,7 @@ export function TermSessionPicker({
   if (!group) return null;
   const open = group.dates.slice(from);
   const openSpots = group.spots?.slice(from);
+  const openNotes = group.notes?.slice(from);
   return (
     <section className="space-y-6">
       <div>
@@ -495,7 +516,7 @@ export function TermSessionPicker({
                 <span>
                   <span className="block font-black text-[#34406f]">{g.label}</span>
                   <span className="block text-xs font-semibold text-[#697390]">
-                    {left} {left === 1 ? "session" : "sessions"} to choose from{g.venue ? ` · ${g.venue}` : ""}
+                    {g.hint ?? `${left} ${left === 1 ? "session" : "sessions"} to choose from${g.venue ? ` · ${g.venue}` : ""}`}
                   </span>
                 </span>
               </button>
@@ -524,6 +545,7 @@ export function TermSessionPicker({
                   <span className="block whitespace-nowrap">{weekday},</span>
                   <span className="block whitespace-nowrap">{dayMonth}</span>
                   <span className="mt-2 block text-xs font-semibold text-[#697390]">{sgTime(d)}</span>
+                  {openNotes?.[i] && <span className="mt-1 block text-xs font-black text-baby-cta">{openNotes[i]}</span>}
                   {full && (
                     <span className="mt-1.5 inline-block rounded-full bg-palette-yellowSoft px-2 py-0.5 text-[11px] font-black text-palette-yellowInk">Full · waitlist</span>
                   )}
@@ -674,7 +696,7 @@ export function EnrolmentOptions({
       )}
       {oneOffs.map((o) => (
         <div key={o.kind}>
-          <h3 className="mb-2 font-black">{o.kind === 'trial' ? 'Trial session' : o.kind === 'dates' ? 'Other dates' : 'Single sessions'}</h3>
+          <h3 className="mb-2 font-black">{o.kind === 'trial' ? 'Trial session' : 'Single sessions'}</h3>
           <div className="rounded-[12px] border border-[#EBE3E5] bg-[#FAF7F7] p-4">
             {o.price && (
               <p className="text-lg font-black text-[#FA4D8D]">

@@ -4,7 +4,6 @@ import { supabase } from "../lib/supabase";
 import { apiPost } from "../lib/api";
 import { getParam, loginUrl } from "../lib/nav";
 import AddToCalendar from "../components/AddToCalendar";
-import SubscribeCalendar from "../components/SubscribeCalendar";
 import { useAuth } from "../auth/AuthProvider";
 import { usePlan } from "../lib/data";
 import { monthlyBillingLive } from "../lib/monthly";
@@ -209,23 +208,8 @@ export default function BookedPage() {
               {start && (
                 <AddToCalendar label={boughtTerm ? "Add first session to calendar" : undefined} event={{ id: `${start}-${title}`, title, startsAt: start, endsAt: end || null, venue }} />
               )}
-              {/* Live version of "add to calendar": this booking and every future
-                  one land in (and stay current in) the parent's calendar. */}
-              {session && planKnown && (
-                <div className="mt-4 border-t border-[#F4EFF0] pt-4">
-                  {isPlus ? (
-                    <SubscribeCalendar intro="Add this booking, and every future one, to your calendar once. It updates on its own if a session moves or is cancelled." />
-                  ) : (
-                    /* Calendar sync is a Plus feature (same as the schedule export). */
-                    <a
-                      href="/pricing"
-                      className="block rounded-[10px] bg-[#FEF4EB] px-3 py-2.5 text-center text-sm font-black text-[#C2691F] hover:bg-[#FDECD9]"
-                    >
-                      Sync to calendar with Plus &rarr;
-                    </a>
-                  )}
-                </div>
-              )}
+              {/* "Sync to calendar" (a live calendar subscription) was taken out (sheet 11 Dec, row 114): parents
+                  found it didn't stay in step and repeated bookings. "Add to calendar" above adds a one-off copy. */}
             </article>
             <article className="rounded-[16px] bg-[#F4F0FA] p-6">
               <h2 className="text-xl font-black text-baby-lilac">Need help?</h2>

@@ -23,7 +23,7 @@ import { cleanRpcErrorMessage } from "../lib/errors";
 import { goTo, getParam, routePath, rememberLoginNext, clearLoginNext } from "../lib/nav";
 import { sgDateTime, sgDay, sgTime, sgDayRange, courseStrands, bookingOpen } from "../lib/schedule";
 import { enrolMonthly, useActivityMonthly, monthlyBillingLive, MONTHLY_DUE_DAY, MONTHLY_NOTICE_DAYS, lastPayDay } from "../lib/monthly";
-import { BookModeChoice, TermComboPicker, TermEnrolPreview, TermPicker, TermSessionPicker, type BookMode, type TermOffer } from "../components/TermBookingPreview";
+import { BookModeChoice, TermComboPicker, TermEnrolPreview, TermPicker, TermSessionPicker, type BookMode, type PickerGroup, type TermOffer } from "../components/TermBookingPreview";
 import { termsPreviewEnabled } from "../lib/termsPreview";
 import { earlyDateLabel, earlyNow, flexibleOffering, liveComboQuote, liveQuote, liveSlotsClash, termsDb, useActivityTerms, useSessionTrialRemaining, useTermCredit, useTrialRemaining, withdrawalNotice, type LiveSlot } from "../lib/terms";
 import { withTermSessions } from "../lib/termSessionSets";
@@ -1739,6 +1739,59 @@ export default function BookingPage() {
     if (termFlow && !termMode && !pickedOpen && firstOpen) pickOneOff(firstOpen);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [termFlow, termMode, pickedOpen, firstOpen]);
+
+  // Sheet 15 Dec, row 118: the vendor's own dates outside the term are single sessions too. Where the term
+  // also sells single sessions, "Single session" lists both in one picker: the term's groups, then an
+  // "Other dates" group, each date at its own price. A term date books as a term single ('single'); an
+  // other date books like any ordinary class ('dates').
+  const singleCardShown = termOffer.single && !(termOffer.trial && termOffer.trialUsed < termOffer.trialLimit);
+  const mergedSingles = termEligible && singleCardShown && otherOpen.length > 0 && (bookMode === "single" || bookMode === "dates");
+  // In 'dates' mode oneOffGroups is empty (modeSlots follows bookMode), so the term's single groups are
+  // rebuilt here for the picker.
+  const singleGroups: PickerGroup[] =
+    bookMode === "single"
+      ? oneOffGroups
+      : (liveTerm?.slots ?? []).filter((x) => x.offers.single).map((x) => ({
+          key: x.key,
+          label: x.label,
+          venue: x.venue,
+          // `sessions` holds only the other dates in this mode, so the term's dates are checked against all of them.
+          dates: x.dates.filter((d, i) => Date.parse(d) > Date.now() && everySession.some((e) => e.id === x.sessionIds[i])),
+        }));
+  const otherNote = (x: ActivitySession) => {
+    const p = x.price == null ? null : Number(x.price);
+    const money = p == null ? null : p === 0 ? "Free" : `$${p}`;
+    return [x.is_trial ? "Trial" : null, money].filter(Boolean).join(" · ") || null;
+  };
+  const mergedGroups: PickerGroup[] = [
+    ...singleGroups,
+    {
+      key: "other-dates",
+      label: "Other dates",
+      hint: `${otherOpen.length} ${otherOpen.length === 1 ? "date" : "dates"} outside the term, each at its own price`,
+      dates: otherOpen.map((x) => x.starts_at),
+      spots: otherOpen.map((x) => x.capacity ?? null),
+      notes: otherOpen.map(otherNote),
+    },
+  ];
+  function pickMergedGroup(i: number) {
+    if (i >= singleGroups.length) {
+      if (bookMode !== "dates") chooseMode("dates");
+      const first = otherOpen[0];
+      if (first) { setDateKey(sgDay(first.starts_at)); setSessionId(first.id); }
+      return;
+    }
+    if (bookMode !== "single") chooseMode("single");
+    setTermSlotIdx(i);
+  }
+  function pickMergedDate(iso: string) {
+    if (bookMode === "dates") {
+      const x = otherOpen.find((o) => o.starts_at === iso);
+      if (x) { setDateKey(sgDay(x.starts_at)); setSessionId(x.id); }
+      return;
+    }
+    pickOneOff(iso);
+  }
   // A "spot is available" link for a term session (/book?…&session=…&mode=…,
   // 00259): open the term and group that session belongs to, then the session.
   // Declared after the effect above so, on the render both run, this one wins.
@@ -2318,7 +2371,15 @@ export default function BookingPage() {
                       activityTitle={activity.title}
                     />
                   )}
-                  {!termMode && !datesMode && (
+                  {mergedSingles ? (
+                    <TermSessionPicker
+                      groups={mergedGroups}
+                      groupIdx={datesMode ? singleGroups.length : Math.min(termSlotIdx, Math.max(0, singleGroups.length - 1))}
+                      onGroupChange={pickMergedGroup}
+                      selected={oneOffPicked}
+                      onSelect={pickMergedDate}
+                    />
+                  ) : !termMode && !datesMode && (
                     <TermSessionPicker
                       groups={oneOffGroups}
                       groupIdx={termSlotIdx}
@@ -2326,6 +2387,14 @@ export default function BookingPage() {
                       selected={oneOffPicked}
                       onSelect={pickOneOff}
                     />
+                  )}
+                  {mergedSingles && datesMode && selectedIsTrial && (
+                    <p className={`mt-4 flex items-start gap-2 rounded-[10px] px-4 py-2.5 text-sm font-bold ${trialSessionUsed ? "bg-[#FEF2D7] text-yellow-700" : "bg-[#FFF5F8] text-[#5a6690]"}`}>
+                      <Icon name="bell" className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                      {trialSessionUsed
+                        ? `${bookChild?.name ?? "This child"} has already had their trial with ${providerLabel}, so this trial session can't be booked. Pick another date.`
+                        : `This is a trial session, for one child. Each child can have ${sessionTrial && sessionTrial.limit > 1 ? `${sessionTrial.limit} trials` : "one trial"} with ${providerLabel}, including a term's trial. Packs and make-up credit can't be used on it.`}
+                    </p>
                   )}
                 </div>
               )}
@@ -2398,12 +2467,12 @@ export default function BookingPage() {
                         )}
                       </section>
                     )}
-                    {!termFlow && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length === 0 && (
+                    {!termFlow && !mergedSingles && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length === 0 && (
                       <p className="rounded-[12px] bg-[#FFF5F8] p-4 font-semibold text-[#5a6690]">
                         Bookings for the upcoming sessions are closed. <a href={`/activity?slug=${activity.slug}&chat=1`} className="font-black text-baby-pink underline">Chat with provider</a> to ask about a place.
                       </p>
                     )}
-                    {!termFlow && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length > 0 && (
+                    {!termFlow && !mergedSingles && (!isEvent || (sessions.length > 1 && !isMultiDay)) && !isCourse && dates.length > 0 && (
                       <>
                         <section>
                           <h3 className="mb-4 text-xl font-black">1. Choose a date</h3>

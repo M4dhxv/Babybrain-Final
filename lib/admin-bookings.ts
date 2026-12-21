@@ -177,7 +177,9 @@ async function build(admin: SupabaseClient, fresh: boolean): Promise<AdminBookin
     const live = seats.filter((s) => s.status !== 'cancelled');
     const status = live.length === 0 ? 'cancelled' : live[0].status;
     const classPrice = session?.price ?? activity?.price ?? null;
-    const unpaidPriced = (status === 'pending' || status === 'cancelled') && Number(classPrice ?? 0) > 0;
+    // A $0 seat marked paid (a free trial, sheet 11 Dec row 113) was settled, so it is free, not an abandoned payment.
+    const unpaidPriced = (status === 'pending' || status === 'cancelled') && Number(classPrice ?? 0) > 0
+      && !seats.some((s) => s.payment_status === 'paid');
     const payVia: PayVia = isManual ? 'manual' : tokenCount > 0 ? 'token' : credits > 0 ? 'credit' : paidSeats.length > 0 ? 'amount' : unpaidPriced ? 'unpaid' : 'free';
 
     const purchase = seats.map((s) => (s.package_purchase_id ? purchaseBy.get(s.package_purchase_id) : undefined)).find(Boolean);

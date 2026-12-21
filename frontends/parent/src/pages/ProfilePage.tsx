@@ -56,7 +56,6 @@ import { isMultiDay, sgDateTime, sgDay, sgDayRange } from "../lib/schedule";
 import { SessionSchedule } from "../components/SessionSchedule";
 import { resolveActivityImage } from "../lib/activityMedia";
 import { calendarFileUrl, downloadBookingIcs, googleCalendarUrl, isAndroidDevice, isAppleDevice, outlookCalendarUrl } from "../lib/ics";
-import SyncCalendar from "../components/SyncCalendar";
 import { buildSchedulePdfFile, canShareSchedulePdf, downloadSchedulePdf, shareSchedulePdfFile, withinRange } from "../lib/schedule-pdf";
 import {
   usePlan,
@@ -683,12 +682,12 @@ function BookingsDialog({
   );
 }
 
-/** The two buttons at the top right of the Bookings tab. "Export schedule"
- *  opens the date-range PDF export; "Sync to calendar" opens the subscribe
- *  options. Both are Plus features: on Free each shows a lock and leads to
- *  pricing. Holds its own open state so opening a dialog re-renders only this. */
+/** The button at the top right of the Bookings tab. "Export schedule" opens the date-range PDF export, a Plus
+ *  feature: on Free it shows a lock and leads to pricing. "Sync to calendar" was taken out (sheet 11 Dec, row 114):
+ *  parents found it didn't stay in step and repeated bookings. Holds its own open state so opening the dialog
+ *  re-renders only this. */
 function BookingsToolbar({ items, parentName, isPlus }: { items: BookingItem[]; parentName?: string; isPlus: boolean }) {
-  const [open, setOpen] = useState<"export" | "sync" | null>(null);
+  const [open, setOpen] = useState<"export" | null>(null);
   const pill = "flex min-h-[40px] items-center gap-1.5 rounded-[10px] border bg-white px-3 text-xs font-bold";
   if (!isPlus) {
     const locked = `${pill} border-[#EBE3E5] bg-[#FAF7F7] text-[#6D7486] hover:border-baby-pink`;
@@ -696,9 +695,6 @@ function BookingsToolbar({ items, parentName, isPlus }: { items: BookingItem[]; 
       <div className="mb-4 flex flex-wrap justify-end gap-2">
         <a href="/pricing" className={locked} title="Exporting your schedule as a PDF is a Plus feature">
           <Icon name="lock" className="h-3.5 w-3.5" /> Export schedule
-        </a>
-        <a href="/pricing" className={locked} title="Syncing your calendar is a Plus feature">
-          <Icon name="lock" className="h-3.5 w-3.5" /> Sync to calendar
         </a>
       </div>
     );
@@ -713,14 +709,6 @@ function BookingsToolbar({ items, parentName, isPlus }: { items: BookingItem[]; 
       >
         <Icon name="open" className="h-3.5 w-3.5" /> Export schedule
       </button>
-      <button
-        type="button"
-        onClick={() => setOpen("sync")}
-        className={`${pill} border-palette-purple text-palette-purpleInk hover:bg-palette-purpleTint`}
-        title="Keep your calendar up to date automatically"
-      >
-        <Icon name="calendar" className="h-3.5 w-3.5" /> Sync to calendar
-      </button>
       {open === "export" && (
         <BookingsDialog
           title="Export schedule"
@@ -733,15 +721,6 @@ function BookingsToolbar({ items, parentName, isPlus }: { items: BookingItem[]; 
               <SchedulePdfActions entries={toEntries(items)} parentName={parentName} from={range.from} to={range.to} disabled={disabled} />
             )}
           />
-        </BookingsDialog>
-      )}
-      {open === "sync" && (
-        <BookingsDialog
-          title="Sync to calendar"
-          subtitle="Keeps your calendar up to date - changes and cancellations are automatically reflected"
-          onClose={() => setOpen(null)}
-        >
-          <SyncCalendar />
         </BookingsDialog>
       )}
     </div>
@@ -893,7 +872,6 @@ function AddBookingToCalendarDialog({ b, onClose }: { b: BookingItem; onClose: (
       </div>
       <ul className="mt-4 list-disc space-y-1.5 border-t border-[#EBE3E5] pt-3 pl-4 text-xs font-semibold text-[#59658d]">
         <li>This adds a one-off copy of this booking. It won&apos;t change if the session is moved or cancelled.</li>
-        <li>To keep your calendar up to date automatically, use Sync to calendar at the top of this page.</li>
         <li>Google Calendar and Outlook open in a new tab and ask you to save the event.</li>
         <li>Times are saved in Singapore time and shown in your calendar&apos;s own time zone.</li>
       </ul>
@@ -3125,9 +3103,7 @@ export default function ProfilePage() {
                   total={upcomingBookings.length}
                 />
               )}
-              {/* Top right, above every booking: the schedule PDF and the live
-                  calendar sync. Shown even with no bookings, so a parent can
-                  set up sync before their first one. */}
+              {/* Top right, above every booking: the schedule PDF. */}
               {bookingsLoaded && planKnown && (
                 <BookingsToolbar items={upcomingBookings} parentName={parentName} isPlus={isPlus} />
               )}

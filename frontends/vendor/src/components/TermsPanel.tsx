@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Plus, Trash2, Pencil, CalendarRange, Info, ArrowLeft, Ticket, Check, Users, Copy, Repeat, Hourglass } from 'lucide-react';
+import { Plus, Trash2, Pencil, CalendarRange, Info, ArrowLeft, Ticket, Check, Users, Copy, Repeat, Hourglass, MessageSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { NumberInput } from '@/components/ui/number-input';
@@ -9,11 +9,12 @@ import { SelectField, Opt } from '@/components/ui/select-field';
 import { DatePicker } from '@/components/ui/date-picker';
 import { TimePicker, formatTime } from '@/components/ui/time-picker';
 import { supabase } from '@/lib/supabase';
+import { apiPost, ApiError } from '@/lib/api';
 import { useAuth } from '@/auth/AuthProvider';
 import { useProviderQuery } from '@/lib/useProviderQuery';
 import { ToggleRow } from '@/components/FormKit';
 import {
-  blankTerm, comboSessions, dayTimeFor, deleteTerm, DEFAULT_GROUP_NAME, fmtRange, fmtShort, isFlexible, lastJoinableAfter, newId, normalizeTerm, priceAfter,
+  blankTerm, comboSessions, dayTimeFor, deleteTerm, termDeleteImpact, DEFAULT_GROUP_NAME, fmtRange, fmtShort, isFlexible, lastJoinableAfter, newId, normalizeTerm, priceAfter,
   saveTerm, slotDates, slotLabel, slotPatternDates, slotPrice, slotsClash, swapTermSlot, termStatus, useTerms, MAX_TERM_SESSIONS, MAX_TERM_WEEKS,
   fetchTermRoster, fetchTermSlotStats, nextTermFrom, openReenrolment, publicHolidaysIn, vendorWithdraw, SG_PUBLIC_HOLIDAYS,
   fetchTermWaitlist, fetchTermWaitlistCounts, offerSessionPlace, offerTermPlace, removeFromTermWaitlist, tellTermWaitlist,
@@ -266,6 +267,24 @@ function GroupOffers({
                 <NumberInput min="1" max="10" placeholder="1 to 10" className={inputCls} value={t.trialLimit > 0 ? String(t.trialLimit) : ''} onChange={(e) => setTerm({ trialLimit: e.target.value === '' ? 0 : Math.min(99, Number(e.target.value)) })} aria-label="Trial sessions per child" />
                 {t.slots.filter((x) => x.offerTrial).length > 1 && <p className={cn('mt-1.5', hintCls)}>The same for every group that offers a trial.</p>}
               </div>
+              {/* Sheet 11 Dec, row 115: the vendor chooses how the limit counts (00295). */}
+              <div className="sm:col-span-2">
+                <label className={labelCls}>The trial limit counts</label>
+                <SelectField
+                  value={t.trialScope}
+                  onChange={(v) => setTerm({ trialScope: v === 'term' ? 'term' : 'ever' })}
+                  aria-label="How the trial limit counts"
+                  className={inputCls}
+                >
+                  <Opt value="ever">Once per child with you, across all your terms and trial sessions</Opt>
+                  <Opt value="term">Again each term: only trials in this term count</Opt>
+                </SelectField>
+                <p className={cn('mt-1.5', hintCls)}>
+                  {t.trialScope === 'term'
+                    ? 'A child who had a trial in another term (or a trial session) can have one in this term too.'
+                    : 'A child who has had a trial with you, in any term or trial session, can\'t have another here.'}
+                </p>
+              </div>
             </div>
           )}
         </div>
@@ -446,6 +465,46 @@ export function TermsPanel({
   const all = useTerms();
   const terms = useMemo(() => all.filter((t) => t.activityId === activityId), [all, activityId]);
   const [draft, setDraft] = useState<Term | null>(null);
+  // Sheet 15 Dec, row 117: deleting a published term cancels its sessions still to come, so it is confirmed
+  // first, with what it will cancel.
+  const [deleting, setDeleting] = useState<{ term: Term; impact: { sessions: number; families: number } | null } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  async function askDelete(t: Term) {
+    if (t.status !== 'published') {
+      try {
+        await deleteTerm(t.id);
+        toast('Draft term deleted');
+      } catch (e) {
+        toast.error('Could not remove the term', { description: (e as { message?: string })?.message });
+      }
+      return;
+    }
+    setDeleting({ term: t, impact: null });
+    try {
+      const impact = await termDeleteImpact(t);
+      setDeleting((d) => (d && d.term.id === t.id ? { ...d, impact } : d));
+    } catch {
+      setDeleting((d) => (d && d.term.id === t.id ? { ...d, impact: { sessions: -1, families: -1 } } : d));
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    try {
+      const r = await deleteTerm(deleting.term.id);
+      toast(
+        r.how === 'cancelled'
+          ? `${deleting.term.name || 'Term'} deleted. ${r.sessions} session${r.sessions === 1 ? '' : 's'} cancelled${r.bookings > 0 ? `, and ${r.bookings} booking${r.bookings === 1 ? '' : 's'} with make-up credit` : ''}.`
+          : 'Draft term deleted',
+      );
+      setDeleting(null);
+    } catch (e) {
+      toast.error('Could not delete the term', { description: (e as { message?: string })?.message });
+    }
+    setDeleteBusy(false);
+  }
 
   const banner = (
     <div className="flex items-start gap-2.5 rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-sm text-teal-900">
@@ -506,7 +565,7 @@ export function TermsPanel({
                       </p>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         <span className="rounded-md bg-teal-100 px-2 py-0.5 text-xs font-bold text-teal-900">Whole term</span>
-                        {t.allowTrial && <span className="rounded-md bg-pink-100 px-2 py-0.5 text-xs font-bold text-pink-900">Trial · {t.trialLimit} per child</span>}
+                        {t.allowTrial && <span className="rounded-md bg-pink-100 px-2 py-0.5 text-xs font-bold text-pink-900">Trial · {t.trialLimit} per child{t.trialScope === 'term' ? ' each term' : ''}</span>}
                         {t.allowSingles && <span className="rounded-md bg-pink-100 px-2 py-0.5 text-xs font-bold text-pink-900">Single sessions</span>}
                         {t.allowPackages && <span className="rounded-md bg-purple-100 px-2 py-0.5 text-xs font-bold text-purple-900">Packages</span>}
                       </div>
@@ -519,14 +578,7 @@ export function TermsPanel({
                         <Pencil className="h-5 w-5" />
                       </button>
                       <button
-                        onClick={async () => {
-                          try {
-                            const how = await deleteTerm(t.id);
-                            toast(how === 'archived' ? 'Term archived. It stops taking enrolments; its sessions stay on your schedule.' : 'Draft term deleted');
-                          } catch (e) {
-                            toast.error('Could not remove the term', { description: (e as { message?: string })?.message });
-                          }
-                        }}
+                        onClick={() => askDelete(t)}
                         className="rounded-lg p-2 text-gray-500 hover:bg-red-50 hover:text-red-600"
                         title="Delete term"
                         aria-label="Delete term"
@@ -551,6 +603,30 @@ export function TermsPanel({
                       </div>
                     ))}
                   </div>
+                  {deleting?.term.id === t.id && (
+                    <div className="mt-3 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4" role="dialog" aria-label={`Delete ${t.name}`}>
+                      <p className="text-sm font-bold text-red-900">Delete {t.name || 'this term'}?</p>
+                      <p className="text-sm text-red-900">
+                        {deleting.impact == null
+                          ? 'Checking its sessions…'
+                          : deleting.impact.sessions < 0
+                          ? 'Every session still to come will be cancelled.'
+                          : deleting.impact.sessions === 0
+                          ? 'It has no sessions still to come.'
+                          : `Its ${deleting.impact.sessions} session${deleting.impact.sessions === 1 ? '' : 's'} still to come will be cancelled${deleting.impact.families > 0 ? `, for ${deleting.impact.families} ${deleting.impact.families === 1 ? 'family' : 'families'}` : ''}.`}{' '}
+                        Every family booked on them is told and gets make-up credit, the same as when you cancel a class
+                        (one token for a whole-term place). Sessions that already ran stay in your records. This can't be undone.
+                      </p>
+                      <div className="flex gap-2">
+                        <Button disabled={deleteBusy || deleting.impact == null} onClick={confirmDelete} className="h-9 rounded-lg bg-red-600 px-4 text-sm font-bold text-white hover:bg-red-700">
+                          {deleteBusy ? 'Deleting…' : 'Delete term'}
+                        </Button>
+                        <Button variant="outline" disabled={deleteBusy} onClick={() => setDeleting(null)} className="h-9 rounded-lg px-4 text-sm font-semibold">
+                          Keep
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   {t.status === 'published' && (
                     <PublishedTermTools place="schedule" term={t} hasNext={terms.some((x) => x.previousTermId === t.id)} onCopy={() => setDraft(nextTermFrom(t))} />
                   )}
@@ -806,7 +882,7 @@ function TermForm({
 
   const offers: { label: string; detail: string; cls: string }[] = [
     { label: 'Whole term', detail: `SGD ${t.price}`, cls: 'bg-teal-100 text-teal-900' },
-    ...(t.allowTrial ? [{ label: 'Trial session', detail: `SGD ${t.trialPrice} · ${t.trialLimit} per child`, cls: 'bg-pink-100 text-pink-900' }] : []),
+    ...(t.allowTrial ? [{ label: 'Trial session', detail: `SGD ${t.trialPrice} · ${t.trialLimit} per child${t.trialScope === 'term' ? ' each term' : ''}`, cls: 'bg-pink-100 text-pink-900' }] : []),
     ...(t.allowSingles ? [{ label: 'Single session', detail: `SGD ${t.singlePrice}`, cls: 'bg-pink-100 text-pink-900' }] : []),
     ...(t.allowPackages ? [{ label: 'Package credits', detail: 'any session, when it suits', cls: 'bg-purple-100 text-purple-900' }] : []),
   ];
@@ -1722,16 +1798,18 @@ function TermWaitlistTools({ term }: { term: Term }) {
 /**
  * A published term's numbers and tools. Sheet 4 Dec, row 68: enrolments are bookings, so they live on the
  * Term enrolments tab (place 'enrolments': who is enrolled, moves, withdrawals, the waitlist, re-enrolment).
- * Under Manage schedule (place 'schedule') a term shows only its numbers, "Copy to next term" and a link to
- * its enrolments.
+ * Under Manage schedule (place 'schedule') a term shows only "Copy to next term" and a link to its
+ * enrolments: its numbers live on the Term enrolments tab alone (sheet 7 Dec, row 106).
  */
 export function PublishedTermTools({
   term, hasNext = true, onCopy, place, version: outerVersion = 0,
 }: { term: Term; hasNext?: boolean; onCopy?: () => void; place: 'schedule' | 'enrolments'; version?: number }) {
   const navigate = useNavigate();
+  const { provider } = useAuth();
   const [stats, setStats] = useState<SlotStats[] | null>(null);
   const [roster, setRoster] = useState<RosterRow[] | null>(null);
   const showRoster = place === 'enrolments';
+  const [messaging, setMessaging] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState<RosterRow | null>(null);
   const [moving, setMoving] = useState<{ row: RosterRow; to: string } | null>(null);
   const [refund, setRefund] = useState<'refund' | 'none'>('refund');
@@ -1741,21 +1819,51 @@ export function PublishedTermTools({
 
   useEffect(() => {
     let stale = false;
-    fetchTermSlotStats(term.id).then((s) => { if (!stale) setStats(s); }).catch(() => { if (!stale) setStats([]); });
+    if (showRoster) fetchTermSlotStats(term.id).then((s) => { if (!stale) setStats(s); }).catch(() => { if (!stale) setStats([]); });
     if (showRoster) fetchTermRoster(term.id).then((r) => { if (!stale) setRoster(r); }).catch(() => { if (!stale) setRoster([]); });
     return () => { stale = true; };
   }, [term.id, showRoster, version, outerVersion]);
 
-  const total = (k: 'enrolled' | 'unpaid' | 'revenue_cents' | 'one_off_bookings') => (stats ?? []).reduce((n, s) => n + (s[k] ?? 0), 0);
-  const placesLeft = (stats ?? []).reduce<number | null>((n, s) => (s.places_left == null ? n : (n ?? 0) + s.places_left), null);
-  // Flexible: a family holds one slot in each group, so the enrolments are counted
-  // per family, and the room left is however many more pairs the fullest group can take.
+  const total = (k: 'enrolled' | 'revenue_cents' | 'one_off_bookings') => (stats ?? []).reduce((n, s) => n + (s[k] ?? 0), 0);
+  // Every slot's free places added up, one by one (sheet 7 Dec, row 109). A "Multiple per week" term used to
+  // show the pairs left, which read 0 as soon as one slot had filled up with single bookings.
+  const placesLeft = (stats ?? []).reduce<number | null>((n, s) => (s.places_left == null ? n : (n ?? 0) + Math.max(0, s.places_left)), null);
+  // Flexible: a family holds one slot in each group, so the enrolments are counted per family.
   const lanes = isFlexible(term) ? Math.max(1, term.groups.length) : 1;
-  const pairsLeft = isFlexible(term)
-    ? Math.min(...term.groups.map((g) => (stats ?? [])
-        .filter((st) => term.slots.find((x) => x.id === st.slot_id)?.groupId === g.id)
-        .reduce((n, st) => n + (st.places_left ?? 0), 0)))
-    : null;
+
+  // Sheet 7 Dec, row 110: a checkout that hasn't been paid yet isn't shown ("Awaiting payment" only
+  // worried vendors, who can't do anything about it). It shows once it is paid.
+  const shownRoster = roster?.filter((r) => r.status !== 'unpaid') ?? null;
+
+  // Sheet 7 Dec, row 108: a chat with one family, the same as "Message parent" under Bookings.
+  async function messageFamily(r: RosterRow) {
+    if (!provider || !r.user_id) return;
+    setMessaging(r.enrolment_id);
+    try {
+      const { channelId } = await apiPost<{ channelId: string }>('/api/vendor/chat/open', { provider_id: provider.id, parent_user_id: r.user_id });
+      if (!channelId) throw new Error('Chat could not be opened just now. Try again.');
+      navigate(`/messages?channel=${channelId}`);
+    } catch (e) {
+      toast.error('Could not open the chat', {
+        description: e instanceof ApiError && e.status === 401
+          ? 'Your session has expired. Please sign out and sign back in.'
+          : (e as { message?: string })?.message || 'Please try again.',
+      });
+    }
+    setMessaging(null);
+  }
+
+  const messageButton = (r: RosterRow) =>
+    r.user_id ? (
+      <button
+        type="button"
+        disabled={messaging === r.enrolment_id}
+        onClick={() => messageFamily(r)}
+        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+      >
+        <MessageSquare className="h-4 w-4" /> {messaging === r.enrolment_id ? 'Opening…' : 'Message'}
+      </button>
+    ) : null;
   const priorityOpen = term.priorityUntil != null && new Date(term.priorityUntil) > new Date();
   const oneOffs = total('one_off_bookings');
 
@@ -1802,11 +1910,11 @@ export function PublishedTermTools({
 
   return (
     <div className="mt-3 space-y-3 border-t border-gray-100 pt-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {showRoster && (<>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {[
           { label: isFlexible(term) ? 'Enrolled families' : 'Enrolled', value: stats ? String(Math.round(total('enrolled') / lanes)) : '…' },
-          { label: 'Awaiting payment', value: stats ? String(Math.round(total('unpaid') / lanes)) : '…' },
-          { label: isFlexible(term) ? 'Pairs left' : 'Places left', value: stats ? ((isFlexible(term) ? pairsLeft : placesLeft) == null ? '—' : String(isFlexible(term) ? pairsLeft : placesLeft)) : '…' },
+          { label: 'Places left', value: stats ? (placesLeft == null ? '—' : String(placesLeft)) : '…' },
           { label: 'Paid so far', value: stats ? money(total('revenue_cents')) : '…' },
         ].map((c) => (
           <div key={c.label} className="rounded-xl bg-gray-50 px-3 py-2">
@@ -1852,6 +1960,7 @@ export function PublishedTermTools({
           Everyone else can enrol after that.
         </p>
       )}
+      </>)}
 
       <div className="flex flex-wrap gap-2">
         {place === 'schedule' && (
@@ -1874,20 +1983,20 @@ export function PublishedTermTools({
       {showRoster && (
         <div className="rounded-xl border border-gray-200">
           <p className={cn('border-b border-gray-100 p-3', hintCls)}>
-            Once a term has started, families can't cancel or move its sessions themselves. To cancel one session for a family (and choose whether they get a make-up token) or move them to another session, open it under Bookings.
+            Families can't move sessions (if applicable) themselves and once a term has started, they can't cancel either. You can manage their term enrolments here or individual sessions under Bookings.
           </p>
-          {roster === null ? (
+          {shownRoster === null ? (
             <p className={cn('p-3', hintCls)}>Loading…</p>
-          ) : roster.length === 0 ? (
+          ) : shownRoster.length === 0 ? (
             <p className={cn('p-3', hintCls)}>No one has enrolled yet.</p>
           ) : isFlexible(term) ? (
             (() => {
               const families = new Map<string, RosterRow[]>();
-              for (const r of roster) families.set(r.combo_id ?? r.enrolment_id, [...(families.get(r.combo_id ?? r.enrolment_id) ?? []), r]);
+              for (const r of shownRoster) families.set(r.combo_id ?? r.enrolment_id, [...(families.get(r.combo_id ?? r.enrolment_id) ?? []), r]);
               return [...families.values()].map((rows) => {
                 const first = rows[0];
                 const live = rows.filter((r) => r.status !== 'withdrawn');
-                const status = rows.some((r) => r.status === 'unpaid') ? 'unpaid' : live.length === 0 ? 'withdrawn' : 'enrolled';
+                const status = live.length === 0 ? 'withdrawn' : 'enrolled';
                 const left = rows.reduce((n2, r) => n2 + r.sessions_left, 0);
                 return (
                   <div key={first.combo_id ?? first.enrolment_id} className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 px-3 py-2 first:border-t-0">
@@ -1896,7 +2005,7 @@ export function PublishedTermTools({
                         <span className="font-semibold text-gray-900">{first.child_name}</span>
                         {ageOf(first.child_dob) && <span className="text-xs text-gray-500">{ageOf(first.child_dob)}</span>}
                         <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-bold', ROSTER_STATUS[status])}>
-                          {status === 'enrolled' ? 'Enrolled' : status === 'unpaid' ? 'Awaiting payment' : 'Withdrawn'}
+                          {status === 'enrolled' ? 'Enrolled' : 'Withdrawn'}
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1.5">
@@ -1924,22 +2033,25 @@ export function PublishedTermTools({
                         {first.parent_name ? `${first.parent_name} · ` : ''}{money(rows.reduce((n2, r) => n2 + r.price_cents, 0))} · {left} of {rows.reduce((n2, r) => n2 + r.sessions, 0)} sessions left
                       </div>
                     </div>
-                    {status !== 'withdrawn' && left > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => { setWithdrawing({ ...first, sessions_left: left }); setRefund('refund'); setReason(''); }}
-                        className="rounded-lg px-2 py-1 text-sm font-semibold text-red-600 hover:bg-red-50"
-                      >
-                        Withdraw
-                      </button>
-                    )}
+                    <div className="flex shrink-0 items-center gap-1">
+                      {messageButton(first)}
+                      {status !== 'withdrawn' && left > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => { setWithdrawing({ ...first, sessions_left: left }); setRefund('refund'); setReason(''); }}
+                          className="rounded-lg px-2 py-1 text-sm font-semibold text-red-600 hover:bg-red-50"
+                        >
+                          Withdraw
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               });
             })()
           ) : (
             term.slots.map((s, i) => {
-              const rows = roster.filter((r) => r.slot_id === s.id);
+              const rows = shownRoster.filter((r) => r.slot_id === s.id);
               if (rows.length === 0) return null;
               return (
                 <div key={s.id} className={cn(i > 0 && 'border-t border-gray-100')}>
@@ -1955,7 +2067,7 @@ export function PublishedTermTools({
                           <span className="font-semibold text-gray-900">{r.child_name}</span>
                           {ageOf(r.child_dob) && <span className="text-xs text-gray-500">{ageOf(r.child_dob)}</span>}
                           <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-bold', ROSTER_STATUS[r.status])}>
-                            {r.status === 'enrolled' ? 'Enrolled' : r.status === 'unpaid' ? 'Awaiting payment' : 'Withdrawn'}
+                            {r.status === 'enrolled' ? 'Enrolled' : 'Withdrawn'}
                           </span>
                           {r.joined_session_no != null && r.joined_session_no > 1 && (
                             <span className="text-[11px] font-semibold text-gray-500">joined at session {r.joined_session_no}</span>
@@ -1965,15 +2077,18 @@ export function PublishedTermTools({
                           {r.parent_name ? `${r.parent_name} · ` : ''}{money(r.price_cents)} · {r.sessions_left} of {r.sessions} sessions left
                         </div>
                       </div>
-                      {r.status !== 'withdrawn' && r.sessions_left > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => { setWithdrawing(r); setRefund('refund'); setReason(''); }}
-                          className="rounded-lg px-2 py-1 text-sm font-semibold text-red-600 hover:bg-red-50"
-                        >
-                          Withdraw
-                        </button>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {messageButton(r)}
+                        {r.status !== 'withdrawn' && r.sessions_left > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => { setWithdrawing(r); setRefund('refund'); setReason(''); }}
+                            className="rounded-lg px-2 py-1 text-sm font-semibold text-red-600 hover:bg-red-50"
+                          >
+                            Withdraw
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

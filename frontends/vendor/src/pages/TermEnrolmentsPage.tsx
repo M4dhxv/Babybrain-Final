@@ -91,7 +91,7 @@ export default function TermEnrolmentsPage() {
         <h1 className="text-2xl font-bold text-gray-900">Term enrolments</h1>
         <p className="mt-1 text-sm text-gray-500">
           Who is enrolled in each term. Move or withdraw a family, see who withdrew before the term started and what
-          they got back, message every family, or add a family yourself.
+          they got back, message one family or every family, or add a family yourself.
         </p>
       </div>
 
