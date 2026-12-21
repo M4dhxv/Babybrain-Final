@@ -232,6 +232,11 @@ type NotifItem = { id: string; type: string; title: string; body: string; read_a
  *  code on the backend builds (see 00120_suggested_activities_digest.sql). */
 type SuggestedActivity = { activity_name?: string; date_time?: string; url?: string };
 
+/** A seat that is one session of a term, however it was paid for (card, pack credit or make-up
+ *  balance), as opposed to a whole-term enrolment or a trial. These may be rescheduled to another
+ *  date of the same term (00293, 00294). */
+const isTermSessionSeat = (kind: BookingItem["termKind"]) => kind === "single" || kind === "package" || kind === "makeup";
+
 /** Where tapping a notification should go, and (for a booking/token/package
  *  one) which row on the destination tab to flash so the parent can find the
  *  thing that changed instead of scanning a whole list.
@@ -4342,9 +4347,10 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
         ? `The cancellation window for this session has closed — cancellations close ${hoursLabel(b.cancelCutoffH)} before the session.`
         : null;
   // A single session bought on a term moves like any single session, under the activity's rules, but
-  // only to another date of the same term (00293, sheet 11 Dec row 104). Other term seats stay put.
+  // only to another date of the same term (00293, sheet 11 Dec row 104), however it was paid for: card,
+  // pack credit or make-up balance (00294). Whole-term and trial seats stay put.
   const reschedBlockReason = (b: BookingItem) =>
-    b.termKind && b.termKind !== "single"
+    b.termKind && !isTermSessionSeat(b.termKind)
       ? "Term sessions can't be moved online. Ask the provider if you need a different date."
       : b.isEvent
       ? "This is a ticketed event — it can't be rescheduled once booked. Contact the provider if you need help."
@@ -4484,37 +4490,74 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
       rows = (data ?? [])
         .filter((s) => !(s.wix_slot_key ?? "").startsWith("wixcourse:"))
         .map((s) => ({ ...s, full: s.wix_remaining_capacity != null && s.wix_remaining_capacity < seats }));
-    } else if (b.termKind === "single" && b.sessionId) {
-      // A term's single session (00293): other dates of the same term, in a group that sells singles at
-      // the same single price (the database refuses anything else).
-      type SlotOffer = { id: string; offer_single: boolean | null; single_price_cents: number | null };
+    } else if (b.termKind && isTermSessionSeat(b.termKind) && b.sessionId) {
+      // One session of a term (00293, 00294): other dates of the same term that take this kind of seat
+      // (the database refuses anything else):
+      //   single  - a group that sells singles, at the same single price;
+      //   package - a group that takes pack credits;
+      //   makeup  - a date at the same session price (what came off the make-up balance).
+      type SlotOffer = {
+        id: string;
+        offer_single: boolean | null;
+        offer_package: boolean | null;
+        single_price_cents: number | null;
+      };
       const { data: cur } = await termsDb
         .from("activity_sessions")
-        .select("term_slot_id, term_slots(term_id)")
+        .select("term_slot_id, price, term_slots(term_id), activities(price)")
         .eq("id", b.sessionId)
         .maybeSingle();
-      const here = cur as { term_slot_id: string | null; term_slots: { term_id: string } | null } | null;
+      const here = cur as {
+        term_slot_id: string | null;
+        price: number | null;
+        term_slots: { term_id: string } | null;
+        activities: { price: number | null } | null;
+      } | null;
       const { data: termRow } = here?.term_slots?.term_id
         ? await termsDb
             .from("terms")
-            .select("allow_singles, single_price_cents, term_slots(id, offer_single, single_price_cents)")
+            .select("allow_singles, allow_packages, single_price_cents, term_slots(id, offer_single, offer_package, single_price_cents)")
             .eq("id", here.term_slots.term_id)
             .maybeSingle()
         : { data: null };
-      const term = termRow as { allow_singles: boolean; single_price_cents: number | null; term_slots: SlotOffer[] } | null;
+      const term = termRow as {
+        allow_singles: boolean;
+        allow_packages: boolean;
+        single_price_cents: number | null;
+        term_slots: SlotOffer[];
+      } | null;
       if (term && here?.term_slot_id) {
         const priceOf = (sl: SlotOffer) => sl.single_price_cents ?? term.single_price_cents;
         const mine = term.term_slots.find((sl) => sl.id === here.term_slot_id);
         const okSlots = term.term_slots
-          .filter((sl) => (sl.offer_single ?? term.allow_singles) && mine && priceOf(sl) === priceOf(mine))
+          .filter((sl) =>
+            b.termKind === "single"
+              ? (sl.offer_single ?? term.allow_singles) && mine && priceOf(sl) === priceOf(mine)
+              : b.termKind === "package"
+              ? (sl.offer_package ?? term.allow_packages)
+              : true,
+          )
           .map((sl) => sl.id);
+        // session_price (00279): a term date's own price, else the activity's.
+        const activityPrice = here.activities?.price ?? null;
+        const sessionPrice = (p: number | null) => (p ?? activityPrice) == null ? null : Number(p ?? activityPrice);
+        const myPrice = sessionPrice(here.price);
         const [{ data }, { data: slotDates }] = await Promise.all([
           supabase.rpc("upcoming_activity_sessions", { p_activity_id: b.activityId, p_limit: 300 }),
           okSlots.length
-            ? termsDb.from("activity_sessions").select("id").in("term_slot_id", okSlots).gte("starts_at", new Date().toISOString()).limit(1000)
+            ? termsDb
+                .from("activity_sessions")
+                .select("id, price")
+                .in("term_slot_id", okSlots)
+                .gte("starts_at", new Date().toISOString())
+                .limit(1000)
             : Promise.resolve({ data: [] }),
         ]);
-        const allowed = new Set(((slotDates ?? []) as { id: string }[]).map((x) => x.id));
+        const allowed = new Set(
+          ((slotDates ?? []) as { id: string; price: number | null }[])
+            .filter((x) => b.termKind !== "makeup" || sessionPrice(x.price) === myPrice)
+            .map((x) => x.id),
+        );
         rows = (data ?? [])
           .filter((x) => allowed.has(x.id))
           .map((x) => ({ ...x, full: x.capacity != null && x.capacity < seats }));
