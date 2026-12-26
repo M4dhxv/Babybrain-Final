@@ -880,9 +880,10 @@ export default function ActivitiesPage() {
   }, [showMenu, showDrawer, scheduleFor, previewFor]);
 
   /** What a session really costs: the same rule as session_price() (00258). The activity's weekday
-   *  price wins, then the session's own price, then the activity's own. */
-  const sessEffectivePrice = (x: { starts_at: string; price: number | string | null }) => {
-    const day = (scheduleFor?.day_prices as Record<string, number> | null | undefined)?.[String(sgDow(x.starts_at))];
+   *  price wins, then the session's own price, then the activity's own. A trial session never takes
+   *  the weekday price: it costs what the vendor gave it (00297). */
+  const sessEffectivePrice = (x: { starts_at: string; price: number | string | null; is_trial?: boolean }) => {
+    const day = x.is_trial ? undefined : (scheduleFor?.day_prices as Record<string, number> | null | undefined)?.[String(sgDow(x.starts_at))];
     return day ?? (x.price != null ? Number(x.price) : null) ?? scheduleFor?.price ?? null;
   };
 

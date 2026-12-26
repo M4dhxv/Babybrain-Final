@@ -362,6 +362,8 @@ export type Database = {
           booking_cutoff_minutes: number | null;
           // Wix Events: which (local) wix_events row this date is (00221).
           wix_event_id: string | null;
+          // Marked by the vendor as a trial session (00292).
+          is_trial: boolean;
           // Multi-day events: the calendar day this session is (YYYY-MM-DD); null otherwise.
           wix_day: string | null;
         };
@@ -386,6 +388,7 @@ export type Database = {
           reschedule_cutoff_hours?: number | null;
           booking_cutoff_minutes?: number | null;
           wix_event_id?: string | null;
+          is_trial?: boolean;
           wix_day?: string | null;
         };
         Update: {
@@ -410,6 +413,7 @@ export type Database = {
           // A series activity's dates are re-pointed and re-stamped by lib/wix/events-series.
           activity_id?: string;
           wix_event_id?: string | null;
+          is_trial?: boolean;
           wix_day?: string | null;
         };
               Relationships: [

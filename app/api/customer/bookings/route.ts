@@ -345,7 +345,7 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
 }
 
 const BOOKING_COLUMNS =
-  'id, status, created_at, child_id, guest_name, booking_group_id, package_purchase_id, payment_status, cancel_refund_mode, session_id, wix_booking_id, wix_ticket_type_id, children(name), activity_sessions(wix_event_id, starts_at, ends_at, activity_id, teacher_name, studio, allow_cancellation, allow_rescheduling, cancellation_cutoff_hours, cancellation_refund_mode, reschedule_cutoff_hours, provider_locations(name, address), activities(title, slug, image_urls, address, allow_cancellation, allow_rescheduling, cancellation_cutoff_hours, cancellation_refund_mode, reschedule_cutoff_hours, wix_removed_at, wix_missing_since, wix_service_type, wix_service_id))';
+  'id, status, created_at, child_id, guest_name, booking_group_id, package_purchase_id, payment_status, amount, cancel_refund_mode, session_id, wix_booking_id, wix_ticket_type_id, children(name), activity_sessions(wix_event_id, is_trial, starts_at, ends_at, activity_id, teacher_name, studio, allow_cancellation, allow_rescheduling, cancellation_cutoff_hours, cancellation_refund_mode, reschedule_cutoff_hours, provider_locations(name, address), activities(title, slug, image_urls, address, allow_cancellation, allow_rescheduling, cancellation_cutoff_hours, cancellation_refund_mode, reschedule_cutoff_hours, wix_removed_at, wix_missing_since, wix_service_type, wix_service_id))';
 
 // A booking whose session started this long ago is treated as settled
 // history rather than something that still needs a fresh read every visit —
@@ -494,6 +494,16 @@ export async function GET(request: Request) {
       (r.cancel_refund_mode as 'refund' | 'none' | null) ??
       ((effectiveActivity?.cancellation_refund_mode as 'refund' | 'none' | undefined) ??
         'refund');
+    const termKind = bookingTerm.kinds.get(r.id) ?? termKinds.get(r.id) ?? null;
+    // A trial: a term's trial seat, or a session the vendor marked as a trial (00292).
+    const isTrial = termKind === 'trial' || (termKind === null && sess?.is_trial === true);
+    // One nothing was paid for (a free trial): a refund policy has nothing to act on, so the card must not
+    // talk about one. Paid with no amount on record is not this: it is made good at the session's price.
+    const unpaidTrial =
+      isTrial &&
+      !r.package_purchase_id &&
+      !redeemedByToken.has(r.id) &&
+      (r.payment_status === 'none' || (r.payment_status === 'paid' && r.amount != null && Number(r.amount) === 0));
     return {
       ...r,
       activity_sessions: sess ? { ...sess, activities: effectiveActivity } : sess,
@@ -523,7 +533,10 @@ export async function GET(request: Request) {
       spot_open: openFree.has(r.id),
       // A waitlist place on a term session (00259): how it was booked, so the
       // card pays through the term and opens the booking page in that mode.
-      term_kind: bookingTerm.kinds.get(r.id) ?? termKinds.get(r.id) ?? null,
+      term_kind: termKind,
+      // Rescheduling a trial only offers other trial dates (00296).
+      is_trial: isTrial,
+      unpaid_trial: unpaidTrial,
       // An enrolment session of a term that has begun: the family asks the provider to cancel it (00278).
       term_started: bookingTerm.started.has(r.id),
       // How a cancelled booking was made good (00080/00081) — the permanent
@@ -531,7 +544,7 @@ export async function GET(request: Request) {
       // card doesn't imply a credit came back off a lingering
       // package_purchase_id.
       compensation:
-        r.status !== 'cancelled'
+        r.status !== 'cancelled' || (unpaidTrial && !autoCompensated.has(r.id))
           ? null
           : refundMode === 'none'
             ? 'none'

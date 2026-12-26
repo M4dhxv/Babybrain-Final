@@ -64,6 +64,8 @@ const ALLOWED = new Set([
   'vendor_find_parent', 'vendor_enrol_in_term',
   // 00295: a vendor (owner or manager) deletes a published term; it checks the caller.
   'vendor_delete_term',
+  // 00296: the dates a parent's own trial booking can move to; it only answers for the caller's booking.
+  'trial_reschedule_dates',
   // 00259: a parent leaving their own unpaid waitlist place on a term session.
   'leave_term_waitlist',
   // 00260: the parent's own term place waitlist; each checks the caller.

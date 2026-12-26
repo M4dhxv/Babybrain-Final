@@ -134,6 +134,9 @@ type CustomerBookingRow = {
   term_kind?: "single" | "trial" | "package" | "makeup" | "term" | null;
   // An enrolment session of a term that has begun: only the provider can cancel it (00278).
   term_started?: boolean;
+  // A trial: a term's trial seat, or a session the vendor marked as one (00292). unpaid_trial: nothing was paid for it.
+  is_trial?: boolean;
+  unpaid_trial?: boolean;
   // Wix Events: the ticket this seat holds (number + the QR target scanned at the door).
   event_ticket?: { orderId: string; ticketNumber: string; checkInUrl: string | null } | null;
   // Wix Events: the order / RSVP behind this seat, and whether the event is online.
@@ -186,6 +189,10 @@ type BookingItem = {
   termKind: "single" | "trial" | "package" | "makeup" | "term" | null;
   /** An enrolment session of a term that has begun (00278): cancelling goes through the provider. */
   termStarted: boolean;
+  /** A trial, in a term or on a session the vendor marked as one: moves only to another trial date (00296). */
+  isTrial: boolean;
+  /** A trial nothing was paid for, so cancelling it has nothing to refund. */
+  unpaidTrial: boolean;
   // Wix Events tickets for this booking, one per seat (empty for everything else).
   tickets: { orderId: string; ticketNumber: string; checkInUrl: string | null }[];
   // An ONLINE Wix event: how to fetch the join link (an order for tickets, an RSVP otherwise).
@@ -234,7 +241,7 @@ type SuggestedActivity = { activity_name?: string; date_time?: string; url?: str
 
 /** A seat that is one session of a term, however it was paid for (card, pack credit or make-up
  *  balance), as opposed to a whole-term enrolment or a trial. These may be rescheduled to another
- *  date of the same term (00293, 00294). */
+ *  date of the same term (00293, 00294); a trial has its own dates (00296). */
 const isTermSessionSeat = (kind: BookingItem["termKind"]) => kind === "single" || kind === "package" || kind === "makeup";
 
 /** Where tapping a notification should go, and (for a booking/token/package
@@ -2211,6 +2218,8 @@ export default function ProfilePage() {
               spotOpen: ordered.some((x) => x.spot_open === true),
               termKind: ordered.find((x) => x.term_kind)?.term_kind ?? null,
               termStarted: ordered.some((x) => x.term_started === true),
+              isTrial: ordered.some((x) => x.is_trial === true),
+              unpaidTrial: ordered.every((x) => x.unpaid_trial === true),
               tickets: ordered.flatMap((x) => (x.event_ticket ? [x.event_ticket] : [])),
               joinOnline: ordered.find((x) => x.event_access?.online)?.event_access ?? null,
               isEvent: act?.wix_service_type === "EVENT",
@@ -4348,9 +4357,10 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
         : null;
   // A single session bought on a term moves like any single session, under the activity's rules, but
   // only to another date of the same term (00293, sheet 11 Dec row 104), however it was paid for: card,
-  // pack credit or make-up balance (00294). Whole-term and trial seats stay put.
+  // pack credit or make-up balance (00294). A trial moves to another trial date (00296). Whole-term seats
+  // stay put.
   const reschedBlockReason = (b: BookingItem) =>
-    b.termKind && !isTermSessionSeat(b.termKind)
+    b.termKind && !b.isTrial && !isTermSessionSeat(b.termKind)
       ? "Term sessions can't be moved online. Ask the provider if you need a different date."
       : b.isEvent
       ? "This is a ticketed event — it can't be rescheduled once booked. Contact the provider if you need help."
@@ -4471,7 +4481,19 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
     // A party moves together, so a session needs a place for every seat.
     const seats = Math.max(1, b.allIds.length);
     let rows: ReschedSession[] = [];
-    if (b.isWixLinked) {
+    if (b.isTrial) {
+      // The database lists the dates this trial can move to (00296): other trial dates of the same term, or
+      // other trial sessions of the same class, at the same price. The move itself is held to the same rule.
+      const { data, error } = await termsDb.rpc("trial_reschedule_dates", { p_booking_id: b.id });
+      if (load !== reschedLoad.current) return;
+      if (error) {
+        closeReschedule();
+        setNotice("Couldn't load the other trial dates just now. Please try again.");
+        return;
+      }
+      rows = ((data ?? []) as (Omit<ReschedSession, "full"> & { places_left: number | null })[])
+        .map((s) => ({ ...s, full: s.places_left != null && s.places_left < seats }));
+    } else if (b.isWixLinked) {
       // Wix-linked sessions carry a wix_slot_key, which upcoming_activity_sessions
       // leaves out, so read them directly. Wix's own remaining capacity counts
       // bookings made on the vendor's site too. A Wix class can only move to
@@ -4888,6 +4910,8 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
                 <p className="rounded-[10px] bg-[#FFF5F8] px-3 py-2.5 text-sm font-semibold text-[#3f4b78]">
                   {leaving ? (
                     "Nothing was paid for a waitlist place, so there's nothing to refund."
+                  ) : b.unpaidTrial ? (
+                    "Nothing was paid for this trial, so there's nothing to refund."
                   ) : (
                     <>
                       {placeId
@@ -4944,7 +4968,7 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
                     <div className="h-40 rounded-[14px] bg-[#F4EFF0]" />
                   </div>
                 ) : reschedSessions.length === 0 ? (
-                  <p className="py-4 text-center text-sm font-semibold text-[#6D748D]">No other upcoming sessions for this class.</p>
+                  <p className="py-4 text-center text-sm font-semibold text-[#6D748D]">{reschedFor.isTrial ? "There are no other trial dates to move to right now." : "No other upcoming sessions for this class."}</p>
                 ) : multiDay ? (
                   <div className="space-y-2">
                     {reschedSessions.map((s) => (
