@@ -68,6 +68,12 @@ const sign = `<p style="margin:24px 0 0">All the best,<br/>Katie<br/>Founder, Ba
 // home page. Escaped, so a quote in the data can't break out of the attribute.
 const absUrl = (ctx: EmailCtx, path: string) =>
   esc(/^https?:\/\//i.test(path) ? path : isSitePath(path) ? `${ctx.appUrl}${path}` : `${ctx.appUrl}/`);
+/** Where a vendor changes one session's capacity: that session's Manage schedule (vendor Activities ?session=).
+ *  Derived from session_id, so it also fixes notifications stored with an older, less exact link. */
+const manageSessionUrl = (d: EmailData): string => {
+  const id = str(d, 'session_id');
+  return id && /^[0-9a-f-]{36}$/i.test(id) ? `/vendor/#/activities?session=${id}` : str(d, 'url') ?? '/vendor';
+};
 const link = (ctx: EmailCtx, path: string, label: string) =>
   `<a href="${absUrl(ctx, path)}" style="color:${PINK};font-weight:400;text-decoration:underline">${esc(label)}</a>`;
 
@@ -1089,7 +1095,7 @@ const T: Record<string, Template> = {
   provider_activity_full: (d, ctx) =>
     wrap(ctx, 'Could you extend your capacity? 👶🧠',
       p(greet(ctx.recipientName)) +
-      p(`Great news - ${bold(str(d, 'activity_name') ?? 'your activity')} is fully booked! Would you like to ${link(ctx, str(d, 'url') ?? '/vendor', 'extend the capacity')}?`) +
+      p(`Great news - ${bold(str(d, 'activity_name') ?? 'your activity')} is fully booked! Would you like to ${link(ctx, manageSessionUrl(d), 'extend the capacity')}?`) +
       p('If you are having any issues extending your capacity, please don’t hesitate to reach out for support.') +
       sign),
 
@@ -1098,13 +1104,6 @@ const T: Record<string, Template> = {
   provider_waitlist_joined: (d, ctx) => {
     const waiting = Number(str(d, 'waiting_count') ?? 0);
     const who = str(d, 'child_name') ?? 'A family';
-    // The capacity lives in the session's Manage schedule, not on the booking, so the link opens
-    // that session in edit mode (vendor Activities ?session=). Derived from session_id here so it
-    // also fixes notifications already stored with the older Bookings link.
-    const sessionId = str(d, 'session_id');
-    const capacityUrl = sessionId && /^[0-9a-f-]{36}$/i.test(sessionId)
-      ? `/vendor/#/activities?session=${sessionId}`
-      : (str(d, 'url') ?? '/vendor');
     return wrap(ctx, 'Someone joined your waitlist 👶🧠',
       p(greet(ctx.recipientName)) +
       p(`${bold(who)} has joined the waitlist for the following activity:`) +
@@ -1112,7 +1111,7 @@ const T: Record<string, Template> = {
       (waiting > 0
         ? p(`There ${waiting === 1 ? 'is' : 'are'} now ${bold(String(waiting))} ${waiting === 1 ? 'family' : 'families'} on the waitlist for this session.`)
         : '') +
-      p(`If you can take more, would you like to ${link(ctx, capacityUrl, 'increase the capacity for this session')}? Everyone on the waitlist is told straight away that a place is available, and whoever books first gets it.`) +
+      p(`If you can take more, would you like to ${link(ctx, manageSessionUrl(d), 'increase the capacity for this session')}? Everyone on the waitlist is told straight away that a place is available, and whoever books first gets it.`) +
       p('If you are having any issues extending your capacity, please don’t hesitate to reach out for support.') +
       sign);
   },

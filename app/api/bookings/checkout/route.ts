@@ -4,7 +4,7 @@ import { staffLabel } from '@/lib/staff-label';
 import { getStripe, ONE_OFF_PAYMENT_METHODS } from '@/lib/stripe';
 import { getAuthedContext } from '@/lib/api-auth';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { sessionPrice } from '@/lib/session-price';
+import { activityTrialPrices, sessionPrice } from '@/lib/session-price';
 import { appOrigin } from '@/lib/cors';
 import { sgDateTime } from '@/lib/format';
 import { computeSplit, getTerms } from '@/lib/commercials';
@@ -87,9 +87,10 @@ export async function POST(request: Request) {
     .from('bookings')
     .select('id')
     .in('id', [...chargeIds])
-    .not('term_booking_kind', 'is', null)
-    .limit(1);
-  if (termSeats && termSeats.length > 0) {
+    .not('term_booking_kind', 'is', null);
+  // Except a trial the activity itself offers on an ordinary date (00298): paid here, at its trial price.
+  const trialPrices = await activityTrialPrices(admin, ((termSeats ?? []) as { id: string }[]).map((s) => s.id));
+  if (termSeats && termSeats.length > trialPrices.size) {
     return NextResponse.json(
       { error: 'This session is part of a term. Refresh the page and try again.' },
       { status: 409 }
@@ -117,7 +118,14 @@ export async function POST(request: Request) {
     | { name: string | null; address: string | null }
     | null;
 
-  const price = Number((await sessionPrice(admin, booking.session_id)) ?? 0);
+  // A trial is one seat on its own, so the whole charge is at one price or the other.
+  const activityTrial = trialPrices.size > 0;
+  if (activityTrial && trialPrices.size !== chargeSeats.length) {
+    return NextResponse.json({ error: 'A trial is paid for on its own. Refresh the page and try again.' }, { status: 409 });
+  }
+  const price = activityTrial
+    ? trialPrices.get(booking.id) ?? 0
+    : Number((await sessionPrice(admin, booking.session_id)) ?? 0);
   if (!price || price <= 0) {
     return NextResponse.json({ error: 'This class is free — no payment needed' }, { status: 400 });
   }
@@ -130,7 +138,7 @@ export async function POST(request: Request) {
       .select('is_trial')
       .eq('id', booking.session_id)
       .maybeSingle();
-    if ((trialRow as { is_trial?: boolean } | null)?.is_trial) {
+    if (activityTrial || (trialRow as { is_trial?: boolean } | null)?.is_trial) {
       return NextResponse.json({ error: 'Make-up credit can’t be used on a trial session.' }, { status: 400 });
     }
   }

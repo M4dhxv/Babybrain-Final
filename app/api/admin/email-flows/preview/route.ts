@@ -40,7 +40,8 @@ function sampleData(type: string): EmailData {
     case 'provider_booking_received':
       return { ...activity, spaces_left: '4' };
     case 'provider_activity_full':
-      return { ...activity };
+      // The real one carries the session, so its link opens that session's schedule (00298).
+      return { ...activity, url: '/vendor/#/activities' };
     case 'auth_email_change':
       return { action_url: 'https://babybrain-final.vercel.app/auth/callback', new_email: 'newemail@example.com' };
     case 'auth_confirm_signup':

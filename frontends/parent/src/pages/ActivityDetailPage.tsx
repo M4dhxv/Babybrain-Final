@@ -675,6 +675,11 @@ export default function ActivityDetailPage() {
      activity's defaults. Same session-first, activity-fallback resolution the
      booking page and booking trigger use. */
   const nextPrice = next?.price != null ? Number(next.price) : activity.price != null ? Number(activity.price) : null;
+  // The vendor offers trials of an ordinary date (00298). Not said where terms lead the page, or on a Wix class.
+  const trialNote =
+    activity.offer_trial === true && !activity.wix_service_type && !activity.wix_service_id && !activity.wix_event_id
+      ? `${activity.trial_price_cents ? `Trial $${(activity.trial_price_cents / 100).toFixed(2).replace(/\.00$/, "")}` : "Free trial"}, ${(activity.trial_limit ?? 1) > 1 ? `up to ${activity.trial_limit}` : "one"} per child`
+      : null;
   // Term enrolment (00243, behind the terms flag): for a class with published
   // terms, lead with what a family can sign up for (each term, the trial or
   // single session) rather than a bare list of sessions. Packages keep their
@@ -1078,6 +1083,7 @@ export default function ActivityDetailPage() {
               ) : (
                 <>
                   <p className="bb-reveal"><strong className="text-[30px] text-baby-lilac">${nextPrice}</strong> <span className="font-bold">/ session</span></p>
+                  {trialNote && <p className="mt-1 text-sm font-bold text-[#34406f]">{trialNote}</p>}
                   {monthlyBillingLive() && activity.monthly_billing_enabled && <p className="mt-1 text-sm font-semibold text-[#68718f]">Monthly billing available: pay per booking as usual, or book now and be invoiced on the 1st for the month just ended.</p>}
                 </>
               )

@@ -163,6 +163,8 @@ type RosterRow = {
   // below tell an already-accounted-for Wix attendee from a genuinely
   // orphaned one, instead of only checking when the local list is empty.
   wix_booking_id: string | null;
+  // Booked as a trial (a term's, or one the activity offers, 00298). Read from the booking, not the roster RPC.
+  is_trial?: boolean;
 };
 
 // What a cancelled booking gave back to the family (provider_booking_outcomes, 00255).
@@ -854,7 +856,19 @@ export default function BookingsPage() {
     }
     const { data } = await supabase.rpc('provider_session_roster', { p_session_id: id });
     if (latestRosterRequestRef.current !== id) return; // superseded by a newer request
-    const rows = (data as RosterRow[]) ?? [];
+    let rows = (data as RosterRow[]) ?? [];
+    // Best-effort, so the vendor sees who is on a trial: a database without the column just shows no label.
+    if (rows.some((r) => r.user_id)) {
+      const { data: trialRows } = await (supabase as unknown as {
+        from: (t: string) => { select: (c: string) => { eq: (c: string, v: string) => { eq: (c: string, v: string) => PromiseLike<{ data: { id: string }[] | null }> } } };
+      }).from('bookings').select('id').eq('session_id', id).eq('term_booking_kind', 'trial');
+      if (latestRosterRequestRef.current !== id) return;
+      const trials = new Set((trialRows ?? []).map((t) => t.id));
+      // A confirmed trial with no payment was free: "Unpaid" would send the vendor chasing it.
+      rows = rows.map((r) => (trials.has(r.booking_id)
+        ? { ...r, is_trial: true, paid_via: r.status === 'confirmed' && r.paid_via === 'none' ? 'free' : r.paid_via }
+        : r));
+    }
     shownRosterRef.current = id;
     setRoster(rows);
     setRosterSessionId(id);
@@ -1749,6 +1763,7 @@ export default function BookingsPage() {
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1">
                       {b.has_medical && <span className="inline-block px-1.5 py-0.5 text-xs rounded bg-purple-300 text-purple-800">Medical Disclosure</span>}
+                      {b.is_trial && <span className="inline-block px-1.5 py-0.5 text-xs rounded bg-pink-100 text-pink-800">Trial</span>}
                       {b.is_manual && <span className="inline-block px-1.5 py-0.5 text-xs rounded bg-blue-300 text-blue-800">Manual</span>}
                       {!b.is_manual && b.group_primary_name && <span className="inline-block px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700">With {b.group_primary_name}</span>}
                       {b.skill_level && <span className="inline-block px-1.5 py-0.5 text-xs rounded bg-orange-300 text-orange-800 capitalize">{b.skill_level}</span>}

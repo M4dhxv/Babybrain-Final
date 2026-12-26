@@ -220,6 +220,10 @@ export type Database = {
           companion_count?: number;
           companion_type?: 'adult' | 'child';
           allow_additional_people?: boolean;
+          // 00298: the activity offers trials; absent until that migration is applied.
+          offer_trial?: boolean;
+          trial_price_cents?: number;
+          trial_limit?: number;
           info_request_prompt: string | null;
           // 00252: optional second question; absent until that migration is applied.
           info_request_prompt_2?: string | null;

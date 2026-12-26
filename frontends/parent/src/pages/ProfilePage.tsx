@@ -136,6 +136,8 @@ type CustomerBookingRow = {
   term_started?: boolean;
   // A trial: a term's trial seat, or a session the vendor marked as one (00292). unpaid_trial: nothing was paid for it.
   is_trial?: boolean;
+  /** A trial the activity offers on an ordinary date (00298): its booking-page link keeps the trial chosen. */
+  activity_trial?: boolean;
   unpaid_trial?: boolean;
   // Wix Events: the ticket this seat holds (number + the QR target scanned at the door).
   event_ticket?: { orderId: string; ticketNumber: string; checkInUrl: string | null } | null;
@@ -191,6 +193,7 @@ type BookingItem = {
   termStarted: boolean;
   /** A trial, in a term or on a session the vendor marked as one: moves only to another trial date (00296). */
   isTrial: boolean;
+  activityTrial: boolean;
   /** A trial nothing was paid for, so cancelling it has nothing to refund. */
   unpaidTrial: boolean;
   // Wix Events tickets for this booking, one per seat (empty for everything else).
@@ -2219,6 +2222,7 @@ export default function ProfilePage() {
               termKind: ordered.find((x) => x.term_kind)?.term_kind ?? null,
               termStarted: ordered.some((x) => x.term_started === true),
               isTrial: ordered.some((x) => x.is_trial === true),
+              activityTrial: ordered.some((x) => x.activity_trial === true),
               unpaidTrial: ordered.every((x) => x.unpaid_trial === true),
               tickets: ordered.flatMap((x) => (x.event_ticket ? [x.event_ticket] : [])),
               joinOnline: ordered.find((x) => x.event_access?.online)?.event_access ?? null,
@@ -4744,7 +4748,7 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
                 </p>
                 <a
                   href={`/book?slug=${encodeURIComponent(b.slug)}&session=${encodeURIComponent(b.sessionId)}${
-                    b.termKind === "single" || b.termKind === "trial" || b.termKind === "package" ? `&mode=${b.termKind}` : ""
+                    b.termKind === "single" || b.termKind === "trial" || b.termKind === "package" ? `&mode=${b.termKind}` : b.activityTrial ? "&trial=1" : ""
                   }`}
                   className="w-full rounded-[9px] bg-baby-cta px-4 py-2.5 text-center text-sm font-bold text-white hover:opacity-90 sm:w-auto sm:py-1.5 sm:text-xs"
                 >

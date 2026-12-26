@@ -327,8 +327,9 @@ export default function BookingPage() {
   // ticket * companions-per-ticket + slot.
   const [companionNames, setCompanionNames] = useState<string[]>([]);
   const [companionAges, setCompanionAges] = useState<string[]>([]);
-  // Step 4: "single" | "credit" | "pack:<id>"
-  const [payWith, setPayWith] = useState<string>(draft?.payWith ?? "single");
+  // Step 4: "single" | "trial" | "credit" | "pack:<id>"
+  // "trial": this session as the trial the activity offers (00298). ?trial=1 opens the page on it.
+  const [payChoice, setPayWith] = useState<string>(draft?.payWith ?? (getParam("trial") === "1" ? "trial" : "single"));
   // Make-up credit (00276): the parent's make-up tokens with this vendor are a balance that pays first;
   // the card pays the rest. On by default whenever they have one, and they can untick it.
   const [spendMakeUp, setSpendMakeUp] = useState(true);
@@ -391,6 +392,11 @@ export default function BookingPage() {
   const monthlyBilled = monthlyOffered && (!!monthly.enrolment || monthlyChoice === "monthly");
   const [monthlyAgree, setMonthlyAgree] = useState(false);
   const packagesNotOffered = isEvent || isCourse || isAppointment || monthlyBilled;
+  // The vendor offers trials of this activity (00298): any ordinary date can be booked as one, at the trial
+  // price. Not a term's own dates (the term has its trial), and not a Wix-linked class (Wix sets its price).
+  const trialOffered =
+    activity?.offer_trial === true && !termFlow && !packagesNotOffered && !redeemToken && !activity.wix_service_type && !activity.wix_service_id && !activity.wix_event_id;
+  const payWith = payChoice === "trial" && !trialOffered ? "single" : payChoice;
   const [termId, setTermId] = useState<string | null>(null);
   // Brothers and sisters enrolled in the same checkout as the chosen child.
   const [siblingIds, setSiblingIds] = useState<string[]>([]);
@@ -412,7 +418,10 @@ export default function BookingPage() {
   // A session the vendor marked as a trial (00292): one place for one child, at its own price, with no
   // pack or make-up credit. The database holds the child to their trial limit with the vendor.
   const selectedIsTrial = !!sessions.find((s) => s.id === sessionId)?.is_trial;
-  const count = termOneSeat || selectedIsTrial ? 1 : chosenCount;
+  // An ordinary date booked as the activity's trial (00298): the same rules, at the activity's trial price.
+  const bookingTrial = payWith === "trial" && !selectedIsTrial;
+  const oneChildTrial = selectedIsTrial || bookingTrial;
+  const count = termOneSeat || oneChildTrial ? 1 : chosenCount;
   // Only the groups that offer the whole term can be enrolled in (00275). The quote still needs a group when
   // none does: the page then opens on whichever of trial, single or package is offered.
   const termSlots = (liveTerm?.slots ?? []).filter((s) => s.offers.term);
@@ -868,8 +877,9 @@ export default function BookingPage() {
   const bookChildId = childId ?? kids[0]?.id ?? null;
   const bookChild = kids.find((k) => k.id === bookChildId) ?? null;
   // Has this child still got a trial with the vendor (00292)? Unknown (null) never blocks: the database checks.
-  const sessionTrial = useSessionTrialRemaining(activity?.id ?? null, bookChildId, selectedIsTrial, !!auth);
-  const trialSessionUsed = selectedIsTrial && sessionTrial != null && sessionTrial.used >= sessionTrial.limit;
+  const sessionTrial = useSessionTrialRemaining(activity?.id ?? null, bookChildId, selectedIsTrial || trialOffered, !!auth);
+  const trialsUsedUp = sessionTrial != null && sessionTrial.used >= sessionTrial.limit;
+  const trialSessionUsed = oneChildTrial && trialsUsedUp;
   const providerLabel = activity?.provider_name || "this provider";
 
   // Prefill the event's own questions from what this parent already told other organisers about this child
@@ -963,10 +973,12 @@ export default function BookingPage() {
      confirmation screen and they should be able to see under bookings."
      Per-session, so it only reads once a slot is chosen. */
   const displayStaff = staffLabel(selected?.teacher_name, selected?.studio) || null;
-  const price = isEvent
+  const classPrice = isEvent
     ? selectedTicketType != null ? ticketPriceCents(selectedTicketType) / 100 : null
     : sessionPrice != null ? sessionPrice
     : activity?.price != null ? Number(activity.price) : null;
+  const trialPrice = (activity?.trial_price_cents ?? 0) / 100;
+  const price = bookingTrial ? trialPrice : classPrice;
   // A multi-day event: a single-day ticket is one per child per day; a package covers its days with one ticket
   // per child. (The server recomputes this from the same rule.)
   const daysPicked = isMultiDay ? pickedDays.filter((d) => daySessions.some((x) => x.wix_day === d)) : [];
@@ -1293,20 +1305,21 @@ export default function BookingPage() {
           return;
         }
       }
-      const { data, error } = await supabase
-        .rpc("book_party", {
-          p_session_id: sessionId,
-          p_child_id: bookChildId,
-          p_guest_names: guests,
-          // Enforced again by the `booking_policy_gate` trigger, so a booking
-          // can never exist without the provider's required consents.
-          p_policies: acceptedPolicies,
-          ...(medicalNote.trim() ? { p_medical: medicalNote.trim() } : {}),
-          // Whatever the vendor asked for on this activity. The insert trigger
-          // rejects a blank one when the request is switched on.
-          ...(infoAnswer ? { p_info: infoAnswer } : {}),
-        })
-        .single();
+      const seat = {
+        p_session_id: sessionId,
+        p_child_id: bookChildId,
+        // Enforced again by the `booking_policy_gate` trigger, so a booking
+        // can never exist without the provider's required consents.
+        p_policies: acceptedPolicies,
+        ...(medicalNote.trim() ? { p_medical: medicalNote.trim() } : {}),
+        // Whatever the vendor asked for on this activity. The insert trigger
+        // rejects a blank one when the request is switched on.
+        ...(infoAnswer ? { p_info: infoAnswer } : {}),
+      };
+      // The trial goes through its own function: it is the only thing that can make one (00298).
+      const { data, error } = bookingTrial
+        ? await termsDb.rpc("book_activity_trial", seat).single()
+        : await supabase.rpc("book_party", { ...seat, p_guest_names: guests }).single();
       if (error || !data) {
         setBusy(false);
         setErr(error ? cleanRpcErrorMessage(error) : "Could not create the booking");
@@ -2092,7 +2105,7 @@ export default function BookingPage() {
       return;
     }
     if (trialSessionUsed) {
-      setErr(`${bookChild?.name ?? "This child"} has already had their trial with ${providerLabel}. Pick another date.`);
+      setErr(`${bookChild?.name ?? "This child"} has already had their trial with ${providerLabel}. ${bookingTrial ? "Book this as a single session instead." : "Pick another date."}`);
       return;
     }
     const consent = consentProblem();
@@ -2140,6 +2153,8 @@ export default function BookingPage() {
     return go();
   }
 
+  // Packs on sale here, or credits the parent already has: with neither there is no pack to choose.
+  const packChoices = (packagesOpen || datesMode) && (packs.length > 0 || purchases.length > 0);
   const selectedPack = payWith.startsWith("pack:") ? packs.find((p) => p.id === payWith.slice(5)) : undefined;
   // A trial or single session of a term is charged at the term's own trial /
   // single price (by /api/terms/checkout), not the activity's.
@@ -2158,7 +2173,7 @@ export default function BookingPage() {
   // pack purchase, and to a term: its trial / single sessions and a whole-term enrolment
   // (/api/terms/checkout). Not to a pack credit, a course, a ticketed event, a monthly-billed class,
   // or a free waitlist place.
-  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termOneOffFull && !termSlotFull && !monthlyBilled && !selectedIsTrial;
+  const creditApplicable = !isEvent && !isCourse && payWith !== "credit" && !termOneOffFull && !termSlotFull && !monthlyBilled && !oneChildTrial;
   const vendorCredit = creditApplicable && activity?.provider_id ? credit.byProvider[activity.provider_id] ?? null : null;
   // Tokens the parent has with this vendor while a pack credit is picked: they are not used (see the note
   // beside the booking button).
@@ -2196,17 +2211,17 @@ export default function BookingPage() {
       : monthlyBilled
         ? monthly.enrolment ? "Confirm booking" : "Enrol & book"
       : payWith === "credit"
-        ? addonTotal > 0 ? `Confirm with a package credit and pay ${addonTotal.toFixed(2)} for extra people` : "Confirm with a package credit"
+        ? addonTotal > 0 ? `Confirm with a package credit and pay $${addonTotal.toFixed(2)} for extra people` : "Confirm with a package credit"
         : selectedPack
           ? creditApplyCents > 0 && cardCents === 0
             ? "Buy pack with make-up token"
-            : `Buy pack — ${(cardCents / 100).toFixed(cardCents % 100 ? 2 : 0)}`
+            : `Buy pack — $${(cardCents / 100).toFixed(cardCents % 100 ? 2 : 0)}`
           : shownTotal != null && shownTotal > 0
             ? creditApplyCents > 0 && cardCents === 0
               ? "Confirm with make-up token"
               : creditApplyCents > 0
-                ? `Pay ${(cardCents / 100).toFixed(2)}`
-                : `Pay ${(shownTotal + addonTotal).toFixed(2)}`
+                ? `Pay $${(cardCents / 100).toFixed(2)}`
+                : `Pay $${(shownTotal + addonTotal).toFixed(2)}`
               : addonTotal > 0
                 ? `Confirm booking and pay $${addonTotal.toFixed(2)} for extra people`
                 : "Confirm booking";
@@ -2622,7 +2637,7 @@ export default function BookingPage() {
                           : <span>{bookChild?.name ?? "This child"} is already booked on this session — you can book again if you need a second place, and we&rsquo;ll check first.</span>}
                       </p>
                     )}
-                    {!termMode && !termOneSeat && !selectedIsTrial && (
+                    {!termMode && !termOneSeat && !oneChildTrial && (
                     <section>
                       <h3 className="mb-2 text-xl font-black">{isMultiDay || isCourse ? "Number of children" : isEvent ? "Number of tickets" : "Number of tickets/passes"}</h3>
                       <div className="inline-grid grid-cols-3 overflow-hidden rounded-[10px] border border-[#DCD2D5] text-xl font-black">
@@ -2679,7 +2694,7 @@ export default function BookingPage() {
                       <section>
                         <h3 className="mb-2 text-lg font-black">Add additional guests <span className="text-sm font-semibold text-[#59658d]">(optional)</span></h3>
                         <p className="rounded-[10px] bg-[#FFF5F8] p-3 text-sm font-semibold text-[#59658d]">
-                          {activity?.provider_name?.trim() || "The provider"} lets you add people to this booking at an extra price, but not when you pay with a pack or a pack credit.
+                          {activity?.provider_name?.trim() || "The provider"} lets you add people to this booking at an extra price, but not {bookingTrial ? "on a trial" : "when you pay with a pack or a pack credit"}.
                           To add someone, pay for this class directly.
                         </p>
                         <button
@@ -2895,20 +2910,38 @@ export default function BookingPage() {
                         must apply here too — see checkout()/buyPack(). */}
                     {/* Only when there is a pack to buy here or pack credits of the parent's own: with
                         neither, "Select package" offered nothing but "Single session". */}
-                    {!termMode && !packagesNotOffered && !selectedIsTrial && (packagesOpen || datesMode) && (packs.length > 0 || purchases.length > 0) && (!termFlow || (termOffer.packages && bookMode === "package")) && (
+                    {!termMode && !packagesNotOffered && !selectedIsTrial && (trialOffered || packChoices) && (!termFlow || (termOffer.packages && bookMode === "package")) && (
                       <section>
-                        <h3 className="mb-2 text-xl font-black">Select package</h3>
-                        <p className="mb-4 text-sm font-semibold text-[#59658d]">Pay for this session on its own, or use a multi-session pack.</p>
+                        <h3 className="mb-2 text-xl font-black">{trialOffered ? "Choose how to book" : "Select package"}</h3>
+                        <p className="mb-4 text-sm font-semibold text-[#59658d]">
+                          {trialOffered
+                            ? `Try it first at the trial price, pay for this session on its own${packChoices ? ", or use a multi-session pack" : ""}.`
+                            : "Pay for this session on its own, or use a multi-session pack."}
+                        </p>
                         <div className="space-y-3">
+                          {trialOffered && (
+                            <PackageOption
+                              selected={payWith === "trial"}
+                              onSelect={() => setPayWith("trial")}
+                              title="Trial"
+                              price={`${trialPrice > 0 ? `$${trialPrice.toFixed(2)}` : "Free"} · ${
+                                trialsUsedUp
+                                  ? `${bookChild?.name ?? "this child"} has already had their trial`
+                                  : (sessionTrial?.limit ?? activity.trial_limit ?? 1) > 1
+                                    ? `up to ${sessionTrial?.limit ?? activity.trial_limit} per child`
+                                    : "one per child"
+                              }`}
+                            />
+                          )}
                           {!(termFlow && bookMode === "package") && (
                             <PackageOption
                               selected={payWith === "single"}
                               onSelect={() => setPayWith("single")}
                               title={trialUnit != null ? "Trial session" : "Single session"}
-                              price={termOneOffUnit != null ? `$${(termOneOffUnit * count).toFixed(2)}` : price != null ? `$${(price * count).toFixed(2)}` : "Price on enquiry"}
+                              price={termOneOffUnit != null ? `$${(termOneOffUnit * count).toFixed(2)}` : classPrice != null ? `$${(classPrice * (bookingTrial ? chosenCount : count)).toFixed(2)}` : "Price on enquiry"}
                             />
                           )}
-                          {packageCredit && matchingCredits.length === 1 && (
+                          {packChoices && packageCredit && matchingCredits.length === 1 && (
                             <PackageOption
                               selected={payWith === "credit"}
                               onSelect={() => setPayWith("credit")}
@@ -2924,7 +2957,7 @@ export default function BookingPage() {
                               "any class" pack and an activity-restricted one)
                               — let the parent choose which to spend instead
                               of always silently taking the oldest. */}
-                          {matchingCredits.length > 1 && matchingCredits.map((p) => (
+                          {packChoices && matchingCredits.length > 1 && matchingCredits.map((p) => (
                             <PackageOption
                               key={p.id}
                               selected={payWith === "credit" && packageCredit?.id === p.id}
@@ -2949,7 +2982,7 @@ export default function BookingPage() {
                               only one pack can ever be the thing about to be
                               bought — it does not limit how many *separate*
                               packages a parent may already own. */}
-                          {packs.map((p) => (
+                          {packChoices && packs.map((p) => (
                             <PackageOption
                               key={p.id}
                               selected={payWith === `pack:${p.id}`}
@@ -2958,11 +2991,19 @@ export default function BookingPage() {
                               price={`${p.credits} ${p.credits === 1 ? "session" : "sessions"} · $${(p.price_cents / 100).toFixed(0)}`}
                               expiry={packExpiryText(p)}
                               infoNote="Please note each session needs to be booked"
-                              badge={isPackBestValue(packs, p, price) ? "Best value" : undefined}
+                              badge={isPackBestValue(packs, p, classPrice) ? "Best value" : undefined}
                               action={{ label: "Select", onClick: () => setPayWith(`pack:${p.id}`) }}
                             />
                           ))}
                         </div>
+                        {bookingTrial && (
+                          <p className={`mt-3 flex items-start gap-2 rounded-[10px] px-4 py-2.5 text-sm font-bold ${trialsUsedUp ? "bg-[#FEF2D7] text-yellow-700" : "bg-[#FFF5F8] text-[#5a6690]"}`}>
+                            <Icon name="bell" className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                            {trialsUsedUp
+                              ? `${bookChild?.name ?? "This child"} has already had their trial with ${providerLabel}. Choose another way to book.`
+                              : `A trial is for one child. Each child can have ${(sessionTrial?.limit ?? 1) > 1 ? `${sessionTrial!.limit} trials` : "one trial"} with ${providerLabel}. Packs and make-up credit can't be used on it.`}
+                          </p>
+                        )}
                         {payWith === "credit" && maxRepeat > 0 && (
                           <div className="mt-3 rounded-[10px] border border-[#EBE3E5] bg-[#FBF8FA] p-3">
                             <label className="block text-sm font-black" htmlFor="repeat-weeks">Book more weeks in one go</label>
@@ -2986,7 +3027,7 @@ export default function BookingPage() {
                             </p>
                           </div>
                         )}
-                        {restrictedCredit && !packageCredit && (
+                        {packChoices && restrictedCredit && !packageCredit && (
                           <p className="mt-3 rounded-[10px] bg-[#F4F0FA] p-3 text-xs font-bold text-[#C7B1E6]">
                             You have package credits with this provider, but they can't be used for this{" "}
                             {restrictedCredit.activity_ids && restrictedCredit.activity_ids.length > 0 && !restrictedCredit.activity_ids.includes(activity?.id ?? "") ? "activity" : "session slot"} — check your package's designated activity or weekly slot.
@@ -3028,7 +3069,7 @@ export default function BookingPage() {
         </section>
         <section className="mt-5 grid items-center gap-5 rounded-[16px] border border-[#EBE3E5] bg-white p-6 shadow-card md:grid-cols-[1fr_360px]">
           <div>
-            <div className="flex items-center gap-5"><span className="grid h-16 w-16 place-items-center rounded-full bg-[#FEEBF2] text-baby-cta"><Icon name="lock" className="h-8 w-8" /></span><p><span className="block font-bold">{monthlyBilled ? "Added to your monthly invoice" : "Total amount"}</span><strong className="text-3xl">{displayTotal != null ? `${(creditApplyCents > 0 || termCreditApplyCents > 0 ? cardCents / 100 : displayTotal).toFixed(2)}` : "—"}</strong></p></div>
+            <div className="flex items-center gap-5"><span className="grid h-16 w-16 place-items-center rounded-full bg-[#FEEBF2] text-baby-cta"><Icon name="lock" className="h-8 w-8" /></span><p><span className="block font-bold">{monthlyBilled ? "Added to your monthly invoice" : "Total amount"}</span><strong className="text-3xl">{displayTotal != null ? `$${(creditApplyCents > 0 || termCreditApplyCents > 0 ? cardCents / 100 : displayTotal).toFixed(2)}` : "—"}</strong></p></div>
             {termMode && termCredit && !termSlotFull && termTotal != null && termTotal > 0 && (
               <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-[10px] bg-[#EDF7FD] px-3.5 py-2.5 text-sm font-bold text-[#34406f]">
                 <input type="checkbox" checked={useCredit} onChange={(e) => setUseCredit(e.target.checked)} className="mt-1 h-4 w-4 accent-[#FA4D8D]" />

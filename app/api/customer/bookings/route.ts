@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getAuthedContext } from '@/lib/api-auth';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { sessionPrices } from '@/lib/session-price';
+import { activityTrialPrices, sessionPrices } from '@/lib/session-price';
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -270,7 +270,11 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
   }
 
   // session_price() (00258), not session ?? activity: a weekday price applies here too.
-  const prices = await sessionPrices(admin, (sess ?? []).map((x) => x.id));
+  const [prices, trialPrices] = await Promise.all([
+    sessionPrices(admin, (sess ?? []).map((x) => x.id)),
+    // Waiting for a trial the activity offers (00298): claimed at its trial price, which can be free.
+    activityTrialPrices(admin, wlBookingIds).catch(() => new Map<string, number>()),
+  ]);
   for (const s of sess ?? []) {
     const onSession = (sessBookings ?? []).filter((b) => b.session_id === s.id);
     const wl = onSession.filter((b) => b.status === 'waitlisted');
@@ -303,7 +307,7 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
       }
       continue;
     }
-    const price = Number(prices.get(s.id) ?? 0);
+    const sessionCost = Number(prices.get(s.id) ?? 0);
     const localTaken = onSession.filter((b) => b.status === 'confirmed' || b.status === 'pending').length;
     // A Wix class can also be booked on Wix's own site, which only Wix's seat
     // count knows about: take the fuller of the two, as the vendor portal does
@@ -314,21 +318,23 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
     const taken = Math.max(localTaken, wixTaken);
     const free = s.capacity == null ? Number.POSITIVE_INFINITY : s.capacity - taken;
 
-    if (price <= 0) {
-      // Free class: nothing to pay, so the parent books it fresh from the
-      // booking page, which clears their own waitlist entry (00197).
-      if (free > 0) for (const b of wl) if (!isSettled(b)) openFree.add(b.id);
-      continue;
+    // Free (the class, or this place as a trial): nothing to pay, so the parent
+    // books it fresh from the booking page, which clears their own waitlist
+    // entry (00197).
+    const paidWl: typeof wl = [];
+    for (const b of wl) {
+      if ((trialPrices.get(b.id) ?? sessionCost) > 0) paidWl.push(b);
+      else if (free > 0 && !isSettled(b)) openFree.add(b.id);
     }
 
     // A vendor who used "Promote" on an unpaid booking has offered the seat
     // explicitly — show "Pay now" even if the class is at capacity.
-    for (const b of wl) {
+    for (const b of paidWl) {
       if (b.waitlist_pay_invited && !isSettled(b)) claimable.add(b.id);
     }
     if (free <= 0) continue;
 
-    for (const b of wl) {
+    for (const b of paidWl) {
       if (isSettled(b)) continue;
       // A party whose every place is waitlisted is claimed in one go (the card
       // sends its group id), so offer it only when all of its places fit — a
@@ -453,7 +459,7 @@ export async function GET(request: Request) {
   // matches a waitlisted one (active-only, isActive above always keeps
   // waitlisted rows out of history) — running either for the scope that
   // can't use it would just be a wasted round trip.
-  const [redeemedByToken, autoCompensated, { claimable, openFree, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity, addPeopleActivities] = await Promise.all([
+  const [redeemedByToken, autoCompensated, { claimable, openFree, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity, addPeopleActivities, activityTrials] = await Promise.all([
     redeemedTokensFor(admin, allIds),
     scope === 'history' ? autoCompensatedFor(admin, allIds) : Promise.resolve(new Set<string>()),
     scope === 'active'
@@ -466,6 +472,8 @@ export async function GET(request: Request) {
     companionActivities(admin, activityIds),
     // Only an upcoming booking can take extra people, so history never needs this.
     scope === 'active' ? additionalPeopleActivities(admin, activityIds) : Promise.resolve(new Set<string>()),
+    // A failed lookup must not take the whole list down.
+    activityTrialPrices(admin, allIds).catch(() => new Map<string, number>()),
   ]);
 
   const bookings = rows.map((r) => {
@@ -494,9 +502,12 @@ export async function GET(request: Request) {
       (r.cancel_refund_mode as 'refund' | 'none' | null) ??
       ((effectiveActivity?.cancellation_refund_mode as 'refund' | 'none' | undefined) ??
         'refund');
-    const termKind = bookingTerm.kinds.get(r.id) ?? termKinds.get(r.id) ?? null;
-    // A trial: a term's trial seat, or a session the vendor marked as a trial (00292).
-    const isTrial = termKind === 'trial' || (termKind === null && sess?.is_trial === true);
+    // A trial the activity offers on an ordinary date (00298) has nothing to do with a term: it pays through
+    // /api/bookings/checkout like any other seat, so it must not read as a term booking.
+    const activityTrial = activityTrials.has(r.id);
+    const termKind = activityTrial ? null : bookingTerm.kinds.get(r.id) ?? termKinds.get(r.id) ?? null;
+    // A trial: that, a term's trial seat, or a session the vendor marked as a trial (00292).
+    const isTrial = activityTrial || termKind === 'trial' || (termKind === null && sess?.is_trial === true);
     // One nothing was paid for (a free trial): a refund policy has nothing to act on, so the card must not
     // talk about one. Paid with no amount on record is not this: it is made good at the session's price.
     const unpaidTrial =
@@ -536,6 +547,8 @@ export async function GET(request: Request) {
       term_kind: termKind,
       // Rescheduling a trial only offers other trial dates (00296).
       is_trial: isTrial,
+      // Its booking-page link has to keep the trial chosen (00298).
+      activity_trial: activityTrial,
       unpaid_trial: unpaidTrial,
       // An enrolment session of a term that has begun: the family asks the provider to cancel it (00278).
       term_started: bookingTerm.started.has(r.id),

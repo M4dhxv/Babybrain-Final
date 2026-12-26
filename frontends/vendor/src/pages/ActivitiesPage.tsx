@@ -247,6 +247,8 @@ const emptyForm = {
   min_tickets_per_booking: '', max_tickets_per_booking: '',
   // 00273 — additional (paid) guests.
   allow_additional_people: false,
+  // 00298 — trials of an ordinary date, at their own price.
+  offer_trial: false, trial_price: '', trial_limit: '1',
   what_to_bring: '', confirmation_message: '',
 };
 
@@ -1640,6 +1642,9 @@ export default function ActivitiesPage() {
       info_request_prompt_2: a.info_request_prompt_2 ?? '',
       min_tickets_per_booking: a.min_tickets_per_booking != null ? String(a.min_tickets_per_booking) : '',
       allow_additional_people: a.allow_additional_people ?? false,
+      offer_trial: a.offer_trial ?? false,
+      trial_price: a.offer_trial || a.trial_price_cents ? String((a.trial_price_cents ?? 0) / 100) : '',
+      trial_limit: String(a.trial_limit ?? 1),
       max_tickets_per_booking: a.max_tickets_per_booking != null ? String(a.max_tickets_per_booking) : '',
       what_to_bring: a.what_to_bring ?? '',
       confirmation_message: a.confirmation_message ?? '',
@@ -1903,6 +1908,15 @@ export default function ActivitiesPage() {
       ...(form.allow_additional_people || editingActivity?.companion_enabled !== undefined
         ? { companion_enabled: false, allow_additional_people: form.allow_additional_people }
         : {}),
+      // Trials (00298): the same, so saving still works on a database without that migration. Never on a
+      // Wix-linked class, whose price is Wix's.
+      ...(!isWixLinked && (form.offer_trial || editingActivity?.offer_trial !== undefined)
+        ? {
+            offer_trial: form.offer_trial,
+            trial_price_cents: Math.max(0, Math.round((Number(form.trial_price) || 0) * 100)),
+            trial_limit: Math.max(1, Math.min(10, Math.round(Number(form.trial_limit) || 1))),
+          }
+        : {}),
       what_to_bring: form.what_to_bring.trim() || null,
       confirmation_message: form.confirmation_message.trim() || null,
     };
@@ -1934,7 +1948,7 @@ export default function ActivitiesPage() {
     if (createdId && copySource && copySchedule) {
       const { data: src, error: srcErr } = await supabase
         .from('activity_sessions')
-        .select('id, starts_at, ends_at, capacity, teacher_name, studio, price, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
+        .select('id, starts_at, ends_at, capacity, teacher_name, studio, price, is_trial, allow_cancellation, cancellation_cutoff_hours, cancellation_refund_mode, allow_rescheduling, reschedule_cutoff_hours, booking_cutoff_minutes')
         .eq('activity_id', copySource.id)
         .is('wix_slot_key', null)
         .neq('status', 'cancelled')
@@ -2111,6 +2125,13 @@ export default function ActivitiesPage() {
       if (!form.default_capacity || Number(form.default_capacity) < 1) err('where', 'Set how many children each session holds.');
       if (form.price !== '' && Number(form.price) < 0) err('where', "Price can't be negative.");
       if (form.price === '') err('where', 'Set the price parents will pay for a single session.');
+      if (form.offer_trial) {
+        const limit = Number(form.trial_limit);
+        if (form.trial_price === '') err('where', 'Set the trial price, or 0 for a free trial.');
+        else if (Number(form.trial_price) < 0) err('where', "The trial price can't be negative.");
+        else if (form.price !== '' && Number(form.trial_price) >= Number(form.price)) warn('where', 'The trial price is not lower than the price per session.');
+        if (!Number.isInteger(limit) || limit < 1 || limit > 10) err('where', 'Trials per child must be between 1 and 10.');
+      }
       if (!form.is_custom_location && !form.location_id) err('where', 'Choose a venue so parents know where this will take place.');
     }
     if (form.image_source === 'custom' && form.image_urls.length === 0) {
@@ -2913,6 +2934,32 @@ export default function ActivitiesPage() {
                 )}
                 <DayPricesEditor value={form.day_prices} onChange={(v) => setForm((f) => ({ ...f, day_prices: v }))} basePrice={form.price} open={dayPricesOpen} onOpenChange={setDayPricesOpen} />
               </div>
+            {/* Sheet: trials for single sessions and packages, worded as in terms (00298). */}
+            <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+              <ToggleRow
+                title="Offer trials"
+                hint={`Parents can book a session as a trial at an introductory price, before paying for single sessions or a package.${activityHasTerms ? ' This is for dates outside your terms; a term has its own trial setting.' : ''}`}
+                checked={form.offer_trial}
+                onChange={(v) => setForm({ ...form, offer_trial: v })}
+              />
+              {form.offer_trial && (
+                <>
+                  <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-sm font-semibold text-gray-800">Trial session price (SGD) <span className="text-[#FA4D8D]">*</span></label>
+                      <NumberInput min="0" step="any" placeholder="e.g. 20, or 0 for free" className={inputCls} value={form.trial_price} onChange={(e) => setForm({ ...form, trial_price: e.target.value })} aria-label="Trial session price" />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-sm font-semibold text-gray-800">Trial sessions per child <span className="text-[#FA4D8D]">*</span></label>
+                      <NumberInput min="1" max="10" placeholder="1 to 10" className={inputCls} value={form.trial_limit} onChange={(e) => setForm({ ...form, trial_limit: e.target.value })} aria-label="Trial sessions per child" />
+                    </div>
+                  </div>
+                  <p className="mt-2 text-xs text-gray-500">
+                    Counts every trial the child has had with you, in any activity or term. One child per trial. Package credits and make-up tokens can't be used on one.
+                  </p>
+                </>
+              )}
+            </div>
             {/* Below the price it bills by (sheet 3 Dec). */}
             {monthlyOn && !isWixLinked && (
               <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
