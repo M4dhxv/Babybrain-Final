@@ -95,6 +95,7 @@ for (const f of names) {
 // Files that only replace functions that already existed leave no new object to look for. For those,
 // the text the new version of the function contains and the old one did not is looked for instead.
 const FINGERPRINTS = {
+  '00299': [{ fns: ['matching_activities'], contains: 'as bookable_ok' }],
   '00265': [{ fns: ['upcoming_activity_sessions', 'matching_activities', 'search_activities'], contains: 'starts_at > now() + make_interval(mins => coalesce(s.booking_cutoff_minutes, a.booking_cutoff_minutes, 15))' }],
   '00267': [{ fns: ['vendor_reschedule_booking'], contains: 'booking_group_id = v_bk.booking_group_id and session_id = v_bk.session_id' }],
 };

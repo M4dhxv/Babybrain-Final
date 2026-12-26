@@ -27,6 +27,10 @@ const dir = join(here, "../supabase/migrations");
 
 /** function -> pieces its latest definition must still contain. */
 const GUARDED = {
+  matching_activities: [
+    { has: "booking_cutoff_minutes", why: "00265: a session past its booking cut-off is not the next date" },
+    { has: "bookable_ok", why: "00299: an activity whose upcoming dates are all closed is not listed" },
+  ],
   search_activities: [
     { has: "price_from", why: "00250: the price range on Explore cards (From $X)" },
     { has: "location_count", why: "00250: how many venues an activity runs at (Venue +N)" },
