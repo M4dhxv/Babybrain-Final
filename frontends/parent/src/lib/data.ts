@@ -37,6 +37,13 @@ export function isPackOnSale(p: { starts_at: string | null; available_until: str
 
 /** Expiry pill text for a pack — the vendor sets one or the other, never both
  *  (checked in the same order as the vendor portal's PackagesPage.tsx summary). */
+/** When a pack bought now would run out (as stamp_package_purchase_expiry sets it): a fixed date wins. */
+export function packExpiresAt(p: { validity_days: number | null; expiry_date: string | null }): string | null {
+  if (p.expiry_date) return `${p.expiry_date}T23:59:59+08:00`;
+  if (p.validity_days) return new Date(Date.now() + p.validity_days * 86_400_000).toISOString();
+  return null;
+}
+
 export function packExpiryText(p: { validity_days: number | null; expiry_date: string | null }) {
   if (p.validity_days) return `Expires in ${p.validity_days} day${p.validity_days === 1 ? "" : "s"}`;
   if (p.expiry_date) return `Expires on ${sgDay(p.expiry_date)}`;
@@ -140,6 +147,8 @@ export interface ProviderContact {
   contact_email: string | null;
   business_name: string | null;
   website: string | null;
+  /** Instagram / TikTok / Facebook as typed; read through lib/socialLinks.ts. */
+  social?: unknown;
   // The provider's own address, as the venue fallback for an activity that
   // deliberately carries none (it inherits — same as search_activities'
   // coalesce(a.address, p.address)).
@@ -263,7 +272,7 @@ function fetchActivityCore(slug: string) {
     const { data, error } = await withRetry((signal) =>
       supabase
         .from("activities")
-        .select("*, activity_categories!activities_category_id_fkey(name), category_2:activity_categories!activities_secondary_category_id_fkey(name), providers(whatsapp, contact_phone, contact_email, business_name, website, address, description, logo_url, cover_image_url, gallery_urls)")
+        .select("*, activity_categories!activities_category_id_fkey(name), category_2:activity_categories!activities_secondary_category_id_fkey(name), providers(whatsapp, contact_phone, contact_email, business_name, website, social, address, description, logo_url, cover_image_url, gallery_urls)")
         .eq("slug", slug)
         .eq("is_published", true)
         .abortSignal(signal)

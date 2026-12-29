@@ -284,24 +284,27 @@ function AreaCards({
   );
 }
 
-/* The age bands are five fixed steps (AGE_BANDS), so the track has six stops —
+/* The age bands are fixed steps (AGE_BANDS), so the track has one stop more —
    the lower edge of each band plus the top — and a selection is a contiguous
    run of bands. Anything already picked that isn't contiguous (the desktop
    chips allow it) is shown as the span that covers it. */
-const AGE_STOP_LABELS = ["0", "6m", "12m", "18m", "3y", "3y+"];
-const AGE_FROM = ["0 months", "6 months", "12 months", "18 months", "3 years"];
-const AGE_TO = ["", "6 months", "12 months", "18 months", "3 years"];
+const AGE_STOP_LABELS = ["0", "6m", "12m", "18m", "3y", "6y", "10y", "10y+"];
+const AGE_FROM = ["0 months", "6 months", "12 months", "18 months", "3 years", "6 years", "10 years"];
+const AGE_TO = ["", "6 months", "12 months", "18 months", "3 years", "6 years", "10 years"];
 const AGE_SHORTCUTS: [string, number, number][] = [
   ["Newborn", 0, 1],
   ["Baby", 1, 3],
   ["Toddler", 3, 4],
-  ["Over 3", 4, 5],
+  ["3–6 years", 4, 5],
+  ["6–10 years", 5, 6],
+  ["Over 10", 6, 7],
 ];
 
 function ageRangeText(lo: number, hi: number) {
-  if (lo === 0 && hi === 5) return "All ages";
+  const top = AGE_BANDS.length;
+  if (lo === 0 && hi === top) return "All ages";
+  if (hi === top) return lo === top - 1 ? `Over ${AGE_FROM[lo]}` : `${AGE_FROM[lo]} and over`;
   if (lo === 0) return `Up to ${AGE_TO[hi]}`;
-  if (hi === 5) return `${AGE_FROM[lo]} and over`;
   return `${AGE_FROM[lo]} – ${AGE_TO[hi]}`;
 }
 
@@ -310,8 +313,8 @@ function AgeTrack({ ages, onChange }: { ages: string[]; onChange: (next: string[
   const dragging = useRef<"lo" | "hi" | null>(null);
   const idx = ages.map((k) => AGE_BANDS.findIndex((b) => b.key === k)).filter((i) => i >= 0);
   const lo = idx.length ? Math.min(...idx) : 0;
-  const hi = idx.length ? Math.max(...idx) + 1 : 5;
-  const last = AGE_BANDS.length; // 5
+  const hi = idx.length ? Math.max(...idx) + 1 : AGE_BANDS.length;
+  const last = AGE_BANDS.length;
 
   const commit = (nlo: number, nhi: number) =>
     onChange(nlo === 0 && nhi === last ? [] : AGE_BANDS.slice(nlo, nhi).map((b) => b.key));
@@ -480,6 +483,8 @@ export default function ExplorePage() {
     return [...new Set(
       a.split(",").filter(Boolean).flatMap((v) => {
         if (AGE_BANDS.some((b) => b.key === v)) return [v];
+        // The old single "Over 3 years" band, still in saved and shared links.
+        if (v === "36+") return AGE_BANDS.filter((b) => b.min >= 36).map((b) => b.key);
         const band = AGE_BANDS.find((b) => Number(v) >= b.min && Number(v) <= b.max);
         return band ? [band.key] : [];
       })

@@ -1,4 +1,5 @@
 import { mapsUrl } from "../lib/share";
+import { socialLinks } from "../lib/socialLinks";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
@@ -821,6 +822,7 @@ export default function ActivityDetailPage() {
       ? rawWebsite
       : `https://${rawWebsite}`
     : null;
+  const providerSocials = socialLinks(activity.provider_contact?.social);
 
   return (
     <PageShell active="/explore">
@@ -1191,6 +1193,22 @@ export default function ActivityDetailPage() {
                 unavailableReason="We don't have a website for this provider."
               />
             </div>
+            {/* The provider's social pages, under Website (sheet 9 Dec). Only the ones they have added. */}
+            {providerSocials.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {providerSocials.map((s) => (
+                  <a
+                    key={s.key}
+                    href={s.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-[11px] border border-[#EBE3E5] bg-white px-2.5 py-2.5 text-[13px] font-extrabold leading-none text-[#59658d] transition hover:bg-[#FAF7F7]"
+                  >
+                    <Icon name={s.key} className="h-4 w-4" /> {s.label}
+                  </a>
+                ))}
+              </div>
+            )}
             <ChatButton
               icon="people"
               label="Session group chat"
@@ -1344,7 +1362,7 @@ function InfoBlock({ title, items }: { title: string; items: string[] }) {
     <article>
       <h3 className="mb-4 text-xl font-black text-baby-lilac">{title}</h3>
       <div className="space-y-2 text-sm font-semibold leading-5 text-[#3e4976]">
-        {items.map((item) => <p key={item}>{item}</p>)}
+        {items.map((item) => <p key={item} className="whitespace-pre-line break-words">{item}</p>)}
       </div>
     </article>
   );

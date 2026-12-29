@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchAll } from '@/lib/admin-test-data';
 import { loadParents } from '@/lib/admin-parents';
-import { isNeverConfirmed, refundOutcome, refundPolicy, type RefundOutcome, type RefundPolicy } from '@/lib/admin-test-rules';
+import { isNeverConfirmed, isPaidOutside, refundOutcome, refundPolicy, type RefundOutcome, type RefundPolicy } from '@/lib/admin-test-rules';
 
 /**
  * The admin Bookings list. One entry per booking as a parent sees it: a multi-child booking is
@@ -12,10 +12,11 @@ import { isNeverConfirmed, refundOutcome, refundPolicy, type RefundOutcome, type
  */
 
 /**
- * How a booking was paid. 'unpaid' = a priced class that is pending or was cancelled before any payment;
+ * How a booking was paid. 'amount' = on BabyBrain; 'outside' = the vendor added the parent and marked it as paid
+ * outside BabyBrain (sheet 11 Dec); 'unpaid' = a priced class that is pending or was cancelled before any payment;
  * 'manual' = added by a vendor with no parent account (shown with hyphens).
  */
-export type PayVia = 'amount' | 'credit' | 'token' | 'free' | 'unpaid' | 'manual';
+export type PayVia = 'amount' | 'outside' | 'credit' | 'token' | 'free' | 'unpaid' | 'manual';
 
 export type AdminBooking = {
   /** The booking group id, or the booking id for a single booking. */
@@ -39,7 +40,7 @@ export type AdminBooking = {
   childCount: number;
   childNames: string[];
   payVia: PayVia;
-  /** Money paid, when it was paid per class (payVia 'amount'). */
+  /** Money paid, when it was paid per class (payVia 'amount', or 'outside': what the vendor's price came to). */
   amount: number | null;
   /** Package credits used (payVia 'credit') and make-up tokens redeemed (payVia 'token'). */
   credits: number;
@@ -68,6 +69,7 @@ type BookingRow = {
   cancelled_from_status?: string | null;
   /** Make-up credit (00276) covered the whole seat. */
   paid_by_credit?: boolean | null;
+  credit_cents: number | null; monthly_invoice_id: string | null;
 };
 
 const TTL_MS = 30_000;
@@ -100,7 +102,7 @@ async function byIds<T>(admin: SupabaseClient, table: string, cols: string, ids:
 async function build(admin: SupabaseClient, fresh: boolean): Promise<AdminBooking[]> {
   // cancelled_from_status comes from migration 00210; read it when it exists.
   const hasCancelOrigin = !(await admin.from('bookings').select('cancelled_from_status').limit(1)).error;
-  const bookingCols = `id, user_id, child_id, session_id, provider_id, status, waitlist_position, payment_status, amount, stripe_payment_intent, package_purchase_id, guest_name, guest_contact, booking_group_id, created_at, cancel_reason, cancelled_by, cancel_refund_mode, medical_disclosure, info_response, policies_accepted, paid_by_credit${hasCancelOrigin ? ', cancelled_from_status' : ''}`;
+  const bookingCols = `id, user_id, child_id, session_id, provider_id, status, waitlist_position, payment_status, amount, stripe_payment_intent, package_purchase_id, guest_name, guest_contact, booking_group_id, created_at, cancel_reason, cancelled_by, cancel_refund_mode, medical_disclosure, info_response, policies_accepted, paid_by_credit, credit_cents, monthly_invoice_id${hasCancelOrigin ? ', cancelled_from_status' : ''}`;
   const [bookings, parents] = await Promise.all([
     fetchAll<BookingRow>((f, t) => admin.from('bookings')
       .select(bookingCols)
@@ -180,7 +182,7 @@ async function build(admin: SupabaseClient, fresh: boolean): Promise<AdminBookin
     // A $0 seat marked paid (a free trial, sheet 11 Dec row 113) was settled, so it is free, not an abandoned payment.
     const unpaidPriced = (status === 'pending' || status === 'cancelled') && Number(classPrice ?? 0) > 0
       && !seats.some((s) => s.payment_status === 'paid');
-    const payVia: PayVia = isManual ? 'manual' : tokenCount > 0 ? 'token' : credits > 0 ? 'credit' : paidSeats.length > 0 ? 'amount' : unpaidPriced ? 'unpaid' : 'free';
+    const payVia: PayVia = isManual ? 'manual' : tokenCount > 0 ? 'token' : credits > 0 ? 'credit' : paidSeats.length > 0 ? (paidSeats.every((s) => isPaidOutside({ ...s, paid_by_credit: s.paid_by_credit ?? false })) ? 'outside' : 'amount') : unpaidPriced ? 'unpaid' : 'free';
 
     const purchase = seats.map((s) => (s.package_purchase_id ? purchaseBy.get(s.package_purchase_id) : undefined)).find(Boolean);
     const childNames = seats.map((s) => (s.child_id ? childBy.get(s.child_id) : null) ?? s.guest_name ?? (isManual ? null : 'Guest')).filter((n): n is string => !!n);
@@ -203,7 +205,7 @@ async function build(admin: SupabaseClient, fresh: boolean): Promise<AdminBookin
       childCount: seats.length,
       childNames,
       payVia,
-      amount: payVia === 'amount' ? Math.round(amount * 100) / 100 : null,
+      amount: payVia === 'amount' || payVia === 'outside' ? Math.round(amount * 100) / 100 : null,
       credits: payVia === 'credit' || payVia === 'token' ? credits : 0,
       tokens: tokenCount,
       classPrice,

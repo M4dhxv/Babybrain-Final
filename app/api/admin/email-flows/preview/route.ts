@@ -32,6 +32,8 @@ function sampleData(type: string): EmailData {
           { ...activity, activity_name: 'Sensory Splash Play', date_time: 'Fri, 22 Aug · 4:00 PM', url: '/activity?slug=sensory-splash-play', rebook_url: '/book?slug=sensory-splash-play' },
         ],
       };
+    case 'booking_payment_request':
+      return { ...activity, url: '/profile?tab=bookings', child_name: 'Mia', amount: '35.00' };
     case 'waitlist_available':
     case 'waitlist_confirmed':
     case 'waitlist_promoted':

@@ -276,6 +276,8 @@ type IconName =
   | "whatsapp"
   | "share"
   | "instagram"
+  | "facebook"
+  | "tiktok"
   | "gift"
   | "chart"
   | "store"
@@ -343,6 +345,10 @@ const iconPaths: Record<IconName, string> = {
   share: "M12 3v12M8 7l4-4 4 4M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1",
   instagram:
     "M7.5 3.5h9a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4h-9a4 4 0 0 1-4-4v-9a4 4 0 0 1 4-4Zm4.5 5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm4.6-1.1h.01",
+  facebook:
+    "M14.5 8h2.7V4.2h-3a4.2 4.2 0 0 0-4.2 4.2V11H7.3v3.7H10V21h3.8v-6.3h2.9l.6-3.7h-3.5V8.7c0-.4.3-.7.7-.7Z",
+  tiktok:
+    "M13.8 3.5v11.6a3.6 3.6 0 1 1-3.6-3.6M13.8 3.5c.2 2.9 2.3 5 5.2 5.2",
   gift:
     "M4.5 10h15v10h-15V10Zm0 0V7h15v3M12 7v13M8.5 7C6 6.4 6 3.8 8 3.8c1.5 0 2.7 1.4 4 3.2 1.3-1.8 2.5-3.2 4-3.2 2 0 2 2.6-.5 3.2",
   chart:

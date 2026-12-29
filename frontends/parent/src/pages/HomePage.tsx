@@ -8,6 +8,8 @@ const AGE_BAND_COPY = [
   "First little steps",
   "Busy toddlers",
   "Confident explorers",
+  "Big kid adventures",
+  "Growing independence",
 ];
 
 const REVIEWS = [
@@ -118,7 +120,7 @@ export default function HomePage() {
 
         <section className="bb-reveal mx-auto max-w-[1120px] px-6 py-4" style={{ animationDelay: "120ms" }}>
           <SectionTitle>Explore activities by age</SectionTitle>
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4 lg:grid-cols-7">
             {/* Drawn from AGE_BANDS so these tiles can't drift out of step with
                 the Explore filter — they used to say "0 – 6 months" but link to
                 ?age=6, which lands on the 6–11 month band. */}

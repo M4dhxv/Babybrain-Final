@@ -57,6 +57,7 @@ function pushActions(type: string): { action: string; title: string }[] | undefi
   if (type === 'provider_term_enrolled') return [{ action: 'open', title: 'View enrolments' }];
   if (type === 'provider_activity_full') return [{ action: 'open', title: 'Extend capacity' }];
   if (type === 'provider_waitlist_joined') return [{ action: 'open', title: 'View waitlist' }];
+  if (type === 'booking_payment_request') return [{ action: 'open', title: 'Pay now' }];
   if (type.startsWith('booking_') || type === 'session_rescheduled' || type === 'class_cancelled' || type === 'provider_booking_received') {
     return [{ action: 'open', title: 'View booking' }];
   }

@@ -546,15 +546,23 @@ function TermCard({
   );
 }
 
-/** Terms on the Bookings tab. A withdrawn place is not here: it is under Past activities, Cancelled. */
-export function MyTermsList({ terms, waiting = [], onChanged }: { terms: MyTerm[]; waiting?: MyTermWait[]; onChanged: () => void }) {
+/** Terms on the Bookings tab. A withdrawn place is not here: it is under Past activities, Cancelled.
+ *  With more than one child the page shows one list per child, under the child's name (sheet 15 Dec), so the
+ *  withdrawal confirmation goes up to the page: the list it came from may have nothing left to show. */
+export function MyTermsList({ terms, waiting = [], onChanged, onWithdrawn, nested = false }: {
+  terms: MyTerm[];
+  waiting?: MyTermWait[];
+  onChanged: () => void;
+  onWithdrawn: (message: string) => void;
+  /** Inside a child's own section, whose heading is the child's name. */
+  nested?: boolean;
+}) {
   const [confirm, setConfirm] = useState<MyTerm | null>(null);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<Record<string, CardNote>>({});
-  const [done, setDone] = useState<string | null>(null);
   const shown = terms.filter((t) => t.status !== "withdrawn");
 
-  if (shown.length === 0 && waiting.length === 0 && !done) return null;
+  if (shown.length === 0 && waiting.length === 0) return null;
 
   const noteOn = (t: MyTerm, note: CardNote | null) =>
     setNotes((n) => { const next = { ...n }; if (note) next[t.id] = note; else delete next[t.id]; return next; });
@@ -566,8 +574,8 @@ export function MyTermsList({ terms, waiting = [], onChanged }: { terms: MyTerm[
     setBusy(false);
     setConfirm(null);
     if (error) { noteOn(t, { text: cleanRpcErrorMessage(error), error: true }); return; }
-    // The card moves to Past activities, so the confirmation stays here, above the list.
-    setDone(`${t.childName} has been withdrawn from ${t.termName}. ${Number(data)} upcoming session${Number(data) === 1 ? "" : "s"} cancelled. You'll find it under Past activities.`);
+    // The card moves to Past activities, so the confirmation stays on the page, above the bookings.
+    onWithdrawn(`${t.childName} has been withdrawn from ${t.termName}. ${Number(data)} upcoming session${Number(data) === 1 ? "" : "s"} cancelled. You'll find it under Past activities.`);
     onChanged();
   }
 
@@ -586,9 +594,10 @@ export function MyTermsList({ terms, waiting = [], onChanged }: { terms: MyTerm[
   }
 
   return (
-    <section className="mb-6">
-      <h2 className="mb-3 text-[19px] font-black">Terms</h2>
-      {done && <p role="status" className="mb-3 rounded-[10px] bg-[#F1FBEF] px-4 py-2.5 text-sm font-bold text-palette-greenInk">{done}</p>}
+    <section className={nested ? "mb-4" : "mb-6"}>
+      {nested
+        ? <h3 className="mb-2 text-[15px] font-black text-[#59658d]">Terms</h3>
+        : <h2 className="mb-3 text-[19px] font-black">Terms</h2>}
       {waiting.length > 0 && (
         <div className={shown.length > 0 ? "mb-3" : ""}>
           <TermWaitCards waiting={waiting} onChanged={onChanged} />

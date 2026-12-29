@@ -1,4 +1,4 @@
-import { dollars, useMakeUpCredit } from "../lib/makeUpCredit";
+import { creditToApply, dollars, useMakeUpCredit } from "../lib/makeUpCredit";
 import { createPortal } from "react-dom";
 import { staffLabel } from "../lib/staffLabel";
 import {
@@ -128,6 +128,7 @@ type CustomerBookingRow = {
   paid_with: "token" | "credit" | "cash" | "free";
   refund_mode: "refund" | "none";
   can_claim?: boolean;
+  pay_invited?: boolean;
   // A free class with a seat open for this waitlisted booking.
   spot_open?: boolean;
   // A waitlist place on a term session: how it was booked (00259).
@@ -182,6 +183,8 @@ type BookingItem = {
   // rows to check out.
   canClaim: boolean;
   claimIds: string[];
+  // The provider kept this place for them (promoted, or added by the provider): theirs once paid.
+  payInvited: boolean;
   // The same on a free class: nothing to pay, so "Book now" opens the booking
   // page for this session (the link the "spot available" email carries).
   spotOpen: boolean;
@@ -1727,6 +1730,8 @@ export default function ProfilePage() {
   // One per-child selection, shared by every tab that can honour it. null =
   // "All children", which splits the lists out by child rather than merging.
   const [childFilter, setChildFilter] = useState<string | null>(null);
+  /** "Sienna has been withdrawn from …", shown above the bookings after a term withdrawal. */
+  const [termWithdrawn, setTermWithdrawn] = useState<string | null>(null);
   const [bookingSort, setBookingSort] = useState<BookingSort>(DEFAULT_BOOKING_SORT);
   const [bookingFilterOpen, setBookingFilterOpen] = useState(false);
   const [bookingStatus, setBookingStatus] = useState("all");
@@ -2218,6 +2223,7 @@ export default function ProfilePage() {
               // spot free to pay for.
               canClaim: ordered.some((x) => x.can_claim === true),
               claimIds: ordered.filter((x) => x.can_claim === true).map((x) => x.id),
+              payInvited: ordered.some((x) => x.pay_invited === true),
               spotOpen: ordered.some((x) => x.spot_open === true),
               termKind: ordered.find((x) => x.term_kind)?.term_kind ?? null,
               termStarted: ordered.some((x) => x.term_started === true),
@@ -2705,6 +2711,22 @@ export default function ProfilePage() {
   const bookingsNarrowed = bookingStatus !== "all";
   // "All children" with more than one child means split out, not merged.
   const splitByChild = childFilter === null && children.length > 1;
+  /** The Bookings tab with every child shown: one section per child holding their terms, their places on
+   *  term waitlists and their one-off sessions. A child with none of these has no section. */
+  const childBookingSections = (() => {
+    if (!splitByChild) return [];
+    const terms = groupByChild(myTerms.filter((t) => t.status !== "withdrawn"), children);
+    const waiting = groupByChild(myTermWaits, children);
+    const items = groupByChild(shownUpcoming, children);
+    return [...children.map((c) => ({ key: c.id, name: c.name })), { key: "unassigned", name: "Not assigned to a child" }]
+      .map((c) => ({
+        ...c,
+        terms: terms.find((g) => g.key === c.key)?.items ?? [],
+        waiting: waiting.find((g) => g.key === c.key)?.items ?? [],
+        items: items.find((g) => g.key === c.key)?.items ?? [],
+      }))
+      .filter((c) => c.terms.length + c.waiting.length + c.items.length > 0);
+  })();
   // Overview: picking a child narrows the tab to them; "All children" keeps
   // one card each, which is already split out.
   const overviewChildren = childFilter ? children.filter((c) => c.id === childFilter) : children;
@@ -3125,22 +3147,41 @@ export default function ProfilePage() {
               {bookingsLoaded && planKnown && (
                 <BookingsToolbar items={upcomingBookings} parentName={parentName} isPlus={isPlus} />
               )}
-              <MyTermsList
-                terms={myTerms.filter((t) => !childFilter || t.childId === childFilter)}
-                waiting={myTermWaits.filter((w) => !childFilter || w.child_id === childFilter)}
-                onChanged={() => { void reloadTerms(); loadBookings(); }}
-              />
+              {termWithdrawn && (
+                <p role="status" className="mb-3 rounded-[10px] bg-[#F1FBEF] px-4 py-2.5 text-sm font-bold text-palette-greenInk">{termWithdrawn}</p>
+              )}
+              {!splitByChild && (
+                <MyTermsList
+                  terms={myTerms.filter((t) => !childFilter || t.childId === childFilter)}
+                  waiting={myTermWaits.filter((w) => !childFilter || w.child_id === childFilter)}
+                  onChanged={() => { void reloadTerms(); loadBookings(); }}
+                  onWithdrawn={setTermWithdrawn}
+                />
+              )}
               {!bookingsLoaded ? (
                 <BookingsSkeleton />
               ) : splitByChild ? (
                 <div className="space-y-8">
-                  {groupByChild(shownUpcoming, children).map((g) => (
+                  {/* Each child's terms sit under their name with their one-off sessions (sheet 15 Dec). */}
+                  {childBookingSections.map((g) => (
                     <section key={g.key}>
                       <h2 className="mb-3 border-b border-[#F4EFF0] pb-2 text-[19px] font-black">{g.name}</h2>
-                      <BookingList items={g.items} emptyCopy="" onChanged={loadBookings} isPlus={isPlus} />
+                      <MyTermsList
+                        nested
+                        terms={g.terms}
+                        waiting={g.waiting}
+                        onChanged={() => { void reloadTerms(); loadBookings(); }}
+                        onWithdrawn={setTermWithdrawn}
+                      />
+                      {g.items.length > 0 && (
+                        <>
+                          {g.terms.length + g.waiting.length > 0 && <h3 className="mb-2 text-[15px] font-black text-[#59658d]">Sessions</h3>}
+                          <BookingList items={g.items} emptyCopy="" onChanged={loadBookings} isPlus={isPlus} />
+                        </>
+                      )}
                     </section>
                   ))}
-                  {shownUpcoming.length === 0 && (
+                  {shownUpcoming.length === 0 && (bookingsNarrowed || childBookingSections.length === 0) && (
                     <BookingList items={[]} emptyCopy={bookingsNarrowed ? "No bookings match this status." : "You haven't booked any upcoming sessions yet."} onChanged={loadBookings} isPlus={isPlus} />
                   )}
                 </div>
@@ -4078,15 +4119,24 @@ function AddPeopleDialog({ b, onClose, onAdded }: { b: BookingItem; onClose: () 
   const [err, setErr] = useState<string | null>(null);
   // Additional people are the vendor's opt-in (off by default). Unknown until the answer arrives.
   const [allowed, setAllowed] = useState<boolean | null>(null);
+  // Make-up tokens with this vendor can pay for them too, as on the booking page (sheet 17 Nov).
+  const { session } = useAuth();
+  const { byProvider: creditByProvider } = useMakeUpCredit(session?.user.id);
+  const [providerId, setProviderId] = useState<string | null>(null);
+  const [spendMakeUp, setSpendMakeUp] = useState(true);
 
   useEffect(() => {
     if (!b.activityId) return;
     (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: unknown) => { maybeSingle: () => PromiseLike<{ data: unknown }> } } } })
       .from("activities")
-      .select("allow_additional_people")
+      .select("allow_additional_people, provider_id")
       .eq("id", b.activityId)
       .maybeSingle()
-      .then(({ data }) => setAllowed((data as { allow_additional_people?: boolean } | null)?.allow_additional_people === true));
+      .then(({ data }) => {
+        const row = data as { allow_additional_people?: boolean; provider_id?: string | null } | null;
+        setProviderId(row?.provider_id ?? null);
+        setAllowed(row?.allow_additional_people === true);
+      });
     (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => { order: (c: string) => PromiseLike<{ data: unknown }> } } } } })
       .from("activity_addons")
       .select("id, name, price_cents, max_per_booking, min_age, max_age")
@@ -4103,7 +4153,10 @@ function AddPeopleDialog({ b, onClose, onAdded }: { b: BookingItem; onClose: () 
   // An add-on with an age range needs an age for every person, and an age outside it blocks Pay.
   const ageMissing = (offers ?? []).some((o) => missingAge(o, qty[o.id] ?? 0, ages[o.id]));
   const ageMismatch = anyAgeMismatch(offers ?? [], qty, ages);
-  const total = picks.reduce((sum, p) => sum + (offers?.find((o) => o.id === p.addon_id)?.price_cents ?? 0) * p.quantity, 0) / 100;
+  const totalCents = picks.reduce((sum, p) => sum + (offers?.find((o) => o.id === p.addon_id)?.price_cents ?? 0) * p.quantity, 0);
+  const vendorCredit = providerId ? creditByProvider[providerId] : undefined;
+  const creditCents = vendorCredit && spendMakeUp ? creditToApply(totalCents, vendorCredit.cents) : 0;
+  const cardCents = totalCents - creditCents;
 
   async function go() {
     if (picks.length === 0) return;
@@ -4115,6 +4168,7 @@ function AddPeopleDialog({ b, onClose, onAdded }: { b: BookingItem; onClose: () 
       const r = await apiPost<{ url?: string; done?: boolean }>("/api/bookings/addons/checkout", {
         ...(b.groupId ? { group_id: b.groupId } : { booking_id: b.id }),
         addons: picks,
+        ...(creditCents > 0 ? { use_credit: true } : {}),
       });
       if (r.url) {
         window.location.href = r.url;
@@ -4178,6 +4232,19 @@ function AddPeopleDialog({ b, onClose, onAdded }: { b: BookingItem; onClose: () 
             })}
           </div>
         )}
+        {vendorCredit && totalCents > 0 && (
+          <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-[10px] bg-[#FEF2D7] px-4 py-3 text-sm font-bold text-[#7a5a00]">
+            <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#FA4D8D]" checked={spendMakeUp} onChange={(e) => setSpendMakeUp(e.target.checked)} />
+            <span>
+              Use my make-up tokens with {vendorCredit.name} — {dollars(vendorCredit.cents)} available
+              {creditCents > 0 && (
+                <span className="mt-0.5 block font-semibold">
+                  {dollars(creditCents)} will be used{cardCents > 0 ? ` and you pay ${dollars(cardCents)} by card.` : ". Nothing to pay by card."}
+                </span>
+              )}
+            </span>
+          </label>
+        )}
         {err && <p className="mt-3 rounded-[10px] bg-red-50 p-3 text-sm font-bold text-red-700">{err}</p>}
         <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={onClose} className="rounded-[10px] border border-[#EBE3E5] px-4 py-2.5 text-sm font-bold text-[#59658d]">Close</button>
@@ -4187,7 +4254,7 @@ function AddPeopleDialog({ b, onClose, onAdded }: { b: BookingItem; onClose: () 
             onClick={() => void go()}
             className="rounded-[10px] bg-baby-cta px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
           >
-            {busy ? "Working…" : total > 0 ? `Pay $${total.toFixed(2)}` : "Add"}
+            {busy ? "Working…" : cardCents > 0 ? `Pay ${dollars(cardCents)}` : creditCents > 0 ? "Add with tokens" : "Add"}
           </button>
         </div>
       </div>
@@ -4729,7 +4796,9 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
             {b.canClaim && (
               <div className="mt-2 flex flex-col gap-1.5 border-t border-[#FAF7F7] pt-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-xs font-bold text-palette-greenInk">
-                  A spot has opened up on this session — book it now. The first to book gets it.
+                  {b.payInvited
+                    ? "The provider has kept this place for you. Pay to confirm it."
+                    : "A spot has opened up on this session — book it now. The first to book gets it."}
                 </p>
                 <button
                   type="button"
@@ -4737,7 +4806,7 @@ function BookingList({ items, emptyCopy, onChanged, isPlus = false }: { items: B
                   onClick={() => payToClaim(b)}
                   className="w-full rounded-[9px] bg-baby-cta px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-60 sm:w-auto sm:py-1.5 sm:text-xs"
                 >
-                  {busyId === b.id ? "Starting…" : "Book now"}
+                  {busyId === b.id ? "Starting…" : b.payInvited ? "Pay now" : "Book now"}
                 </button>
               </div>
             )}

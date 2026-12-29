@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { requireAdmin } from '@/lib/admin';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { invalidateParents, summariseDevices } from '@/lib/admin-parents';
-import { classifyParent } from '@/lib/admin-test-rules';
+import { classifyParent, isPaidOutside } from '@/lib/admin-test-rules';
 import { logAdminAction } from '@/lib/admin-audit';
 import { OVERRIDE_LABEL, applyOverride, parseOverride } from '@/lib/admin-test-override';
 import { getStripe } from '@/lib/stripe';
@@ -63,7 +63,7 @@ export async function GET(request: Request, { params }: Params) {
     db.from('user_preferences').select('preferred_days, preferred_times, preferred_regions, budget_min, budget_max, interests').eq('user_id', id).maybeSingle(),
     subQuery,
     db.from('bookings')
-      .select('id, status, payment_status, amount, created_at, guest_name, child_id, package_purchase_id, cancel_refund_mode, session:activity_sessions(starts_at, activity:activities(title))')
+      .select('id, status, payment_status, amount, created_at, guest_name, child_id, package_purchase_id, cancel_refund_mode, stripe_payment_intent, paid_by_credit, credit_cents, monthly_invoice_id, session:activity_sessions(starts_at, activity:activities(title))')
       .eq('user_id', id).order('created_at', { ascending: false }).limit(100),
     db.from('package_purchases')
       .select('id, credits_total, credits_remaining, status, created_at, expires_at, stripe_payment_intent, package:packages(name, price_cents), provider:providers(business_name)')
@@ -133,7 +133,11 @@ export async function GET(request: Request, { params }: Params) {
     preferences: prefs.data ?? null,
     subscription: sub.data ?? null,
     planPayments,
-    bookings: bookings.data ?? [],
+    bookings: (bookings.data ?? []).map(({ stripe_payment_intent, paid_by_credit, credit_cents, monthly_invoice_id, ...b }) => ({
+      ...b,
+      // Marked by the vendor as paid outside BabyBrain (sheet 11 Dec), so not shown as money paid here.
+      paid_outside: isPaidOutside({ ...b, user_id: id, stripe_payment_intent, paid_by_credit, credit_cents, monthly_invoice_id }),
+    })),
     packages: packages.data ?? [],
     makeUpTokens,
     isTest: cls.kind === 'test',

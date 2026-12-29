@@ -73,7 +73,26 @@ export type BookingRuleInput = {
   package_purchase_id: string | null;
   /** Where the booking was cancelled from (migration 00210), when recorded. */
   cancelled_from_status?: string | null;
+} & Partial<PaidHow>;
+
+/** What says how a paid seat was paid for: a card (Stripe), make-up credit, or a monthly invoice. */
+export type PaidHow = {
+  stripe_payment_intent: string | null;
+  paid_by_credit: boolean | null;
+  credit_cents: number | null;
+  monthly_invoice_id: string | null;
 };
+/** The columns isPaidOutside() reads, for a bookings select. */
+export const PAID_HOW_COLUMNS = 'stripe_payment_intent, paid_by_credit, credit_cents, monthly_invoice_id';
+
+/**
+ * Added to a parent's account by the vendor as "paid outside BabyBrain" (a term, 00288, or one session, 00300): marked
+ * paid at its price, but nothing on BabyBrain paid for it. Every payment taken here leaves a trace: a Stripe payment,
+ * make-up credit, a pack or a monthly invoice. Rows that don't carry those columns are never called this.
+ */
+export const isPaidOutside = (b: Pick<BookingRuleInput, 'user_id' | 'payment_status' | 'amount' | 'package_purchase_id'> & Partial<PaidHow>): boolean =>
+  !!b.user_id && b.payment_status === 'paid' && Number(b.amount ?? 0) > 0 && !b.package_purchase_id
+  && b.stripe_payment_intent === null && !b.paid_by_credit && !Number(b.credit_cents ?? 0) && !b.monthly_invoice_id;
 
 /** A booking a vendor added by hand to their own roster: no parent account behind it. */
 export const isManualBooking = (b: Pick<BookingRuleInput, 'user_id'>): boolean => !b.user_id;
@@ -94,10 +113,11 @@ export function isNeverConfirmed(b: BookingRuleInput): boolean {
 export const isParentBooking = (b: BookingRuleInput): boolean =>
   !isManualBooking(b) && b.status !== 'cancelled' && b.status !== 'waitlisted';
 
-/** Every live booking falls in exactly one bucket, so the three split boxes add up to the total. */
+/** Every live booking falls in exactly one bucket, so the three split boxes add up to the total. 'manual' = added by a
+ *  vendor: a typed name, or a parent's account marked as paid outside BabyBrain. */
 export type BookingBucket = 'manual' | 'paid' | 'other';
 export const bookingBucket = (b: BookingRuleInput): BookingBucket =>
-  isManualBooking(b) ? 'manual' : b.payment_status === 'paid' ? 'paid' : 'other';
+  isManualBooking(b) || isPaidOutside(b) ? 'manual' : b.payment_status === 'paid' ? 'paid' : 'other';
 
 // ---- refunds ------------------------------------------------------------------------------------
 
@@ -135,7 +155,7 @@ export function refundOutcome(i: {
  */
 export type RefundPolicy = { text: string; note: string | null };
 export function refundPolicy(i: {
-  payVia: 'amount' | 'credit' | 'token' | 'free' | 'unpaid' | 'manual';
+  payVia: 'amount' | 'outside' | 'credit' | 'token' | 'free' | 'unpaid' | 'manual';
   allowCancellation: boolean | null; refundMode: 'refund' | 'none' | null; cutoffHours: number | null;
 }): RefundPolicy | null {
   if (i.payVia === 'manual') return null;
@@ -145,7 +165,8 @@ export function refundPolicy(i: {
   switch (i.payVia) {
     case 'credit': return { text: 'Credit returned to the package', note };
     case 'token': return { text: 'Make-up token returned', note };
-    case 'amount': return { text: 'Make-up token issued', note };
+    case 'amount':
+    case 'outside': return { text: 'Make-up token issued', note };
     default: return { text: 'Nothing to refund (nothing was paid)', note };
   }
 }

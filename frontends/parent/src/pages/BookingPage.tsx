@@ -28,7 +28,7 @@ import { termsPreviewEnabled } from "../lib/termsPreview";
 import { earlyDateLabel, earlyNow, flexibleOffering, liveComboQuote, liveQuote, liveSlotsClash, termsDb, useActivityTerms, useSessionTrialRemaining, useTermCredit, useTrialRemaining, withdrawalNotice, type LiveSlot } from "../lib/terms";
 import { withTermSessions } from "../lib/termSessionSets";
 import { usePackagesOpen } from "../lib/termHeadlines";
-import { useActivityDetail, isPackOnSale, packExpiryText, isPackBestValue } from "../lib/data";
+import { useActivityDetail, isPackOnSale, packExpiresAt, packExpiryText, isPackBestValue } from "../lib/data";
 import { formatChildAge, formatAgeRange, ageInMonths } from "../lib/database.types";
 import type { ActivitySession, ProviderPolicy } from "../lib/database.types";
 import { AddonPersonFields } from "../components/AddonPersonFields";
@@ -315,7 +315,7 @@ export default function BookingPage() {
   // broad "any class" pack alongside an activity-restricted one), the parent
   // picks which to spend from; null defers to the oldest eligible one.
   const [selectedCreditId, setSelectedCreditId] = useState<string | null>(null);
-  const [packs, setPacks] = useState<{ id: string; name: string; credits: number; price_cents: number; best_value: boolean; validity_days: number | null; expiry_date: string | null }[]>([]);
+  const [packs, setPacks] = useState<{ id: string; name: string; credits: number; price_cents: number; best_value: boolean; validity_days: number | null; expiry_date: string | null; activity_ids?: string[] | null; allowed_weekday?: number | null; allowed_start_time?: string | null }[]>([]);
   // Extra people the vendor offers on this activity, priced on top of the class (00273), and how many
   // of each the parent has ticked (with optional names). Headcount only: never uses class capacity.
   type AddonOffer = { id: string; name: string; price_cents: number; max_per_booking: number | null; min_age: number | null; max_age: number | null };
@@ -549,10 +549,10 @@ export default function BookingPage() {
     cacheFetch(`provider-packages:${providerId}`, 300_000, () =>
       supabase
         .from("packages")
-        .select("id, name, credits, price_cents, activity_ids, starts_at, available_until, best_value, validity_days, expiry_date")
+        .select("id, name, credits, price_cents, activity_ids, allowed_weekday, allowed_start_time, starts_at, available_until, best_value, validity_days, expiry_date")
         .eq("provider_id", providerId)
         .eq("active", true)
-        .then(({ data }) => (data ?? []) as unknown as Array<{ id: string; name: string; credits: number; price_cents: number; activity_ids: string[] | null; starts_at: string | null; available_until: string | null; best_value: boolean; validity_days: number | null; expiry_date: string | null }>)
+        .then(({ data }) => (data ?? []) as unknown as Array<{ id: string; name: string; credits: number; price_cents: number; activity_ids: string[] | null; allowed_weekday: number | null; allowed_start_time: string | null; starts_at: string | null; available_until: string | null; best_value: boolean; validity_days: number | null; expiry_date: string | null }>)
     ).then((rows) => {
       const applicable = packagesNotOffered
         ? []
@@ -651,7 +651,7 @@ export default function BookingPage() {
 
   // 1.2: a credit is only offered when the package's restrictions match the
   // chosen class and session slot (e.g. "Monday 4:00 pm only").
-  function creditMatches(p: CreditPurchase, sess: ActivitySession | null) {
+  function creditMatches(p: Pick<CreditPurchase, "activity_ids" | "allowed_weekday" | "allowed_start_time">, sess: ActivitySession | null) {
     if (p.activity_ids && p.activity_ids.length > 0 && !p.activity_ids.includes(activity?.id ?? "")) return false;
     // Companion mode: only credits from a pack made for this class alone can be spent on it.
     if (activity?.companion_enabled === true && !(p.activity_ids?.length === 1 && p.activity_ids[0] === activity.id)) return false;
@@ -679,10 +679,21 @@ export default function BookingPage() {
 
   /** Later sessions of this class on the same weekday and time as the chosen one, that can still be
    *  booked for the whole party. They are what "book the next few weeks" adds when paying with pack
-   *  credits, so a pack holder books a recurring class in one go instead of one date at a time. */
+   *  credits, so a pack holder books a recurring class in one go instead of one date at a time. The same
+   *  goes for a pack being bought now (sheet 17 Dec): its own credits, expiry and slot rules apply. */
+  const buyingPack = payWith.startsWith("pack:") ? packs.find((p) => p.id === payWith.slice(5)) : undefined;
+  const repeatFrom = buyingPack
+    ? {
+        remaining: buyingPack.credits,
+        expires_at: packExpiresAt(buyingPack),
+        activity_ids: buyingPack.activity_ids ?? null,
+        allowed_weekday: buyingPack.allowed_weekday ?? null,
+        allowed_start_time: buyingPack.allowed_start_time ?? null,
+      }
+    : packageCredit;
   const repeatCandidates: ActivitySession[] = (() => {
     const first = sessions.find((s) => s.id === sessionId);
-    if (!first || !packageCredit || isEvent || isCourse || isAppointment || sessionId?.startsWith("wix:")) return [];
+    if (!first || !repeatFrom || isEvent || isCourse || isAppointment || sessionId?.startsWith("wix:")) return [];
     const cutoff = activity?.booking_cutoff_minutes;
     const sameSlot = (s: ActivitySession) =>
       sgDay(s.starts_at).split(",")[0] === sgDay(first.starts_at).split(",")[0] && sgTime(s.starts_at) === sgTime(first.starts_at);
@@ -694,12 +705,14 @@ export default function BookingPage() {
         !String(s.id).startsWith("wix:") &&
         bookingOpen(s.starts_at, s.booking_cutoff_minutes ?? cutoff) &&
         (s.capacity == null || s.capacity >= count) &&
-        (!packageCredit.expires_at || Date.parse(s.starts_at) <= Date.parse(packageCredit.expires_at)) &&
-        creditMatches(packageCredit, s))
+        !s.is_trial &&
+        (!repeatFrom.expires_at || Date.parse(s.starts_at) <= Date.parse(repeatFrom.expires_at)) &&
+        creditMatches(repeatFrom, s))
       .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
   })();
-  const maxRepeat = packageCredit ? Math.max(0, Math.min(repeatCandidates.length, Math.floor(packageCredit.remaining / count) - 1)) : 0;
-  const repeatCount = payWith === "credit" ? Math.min(repeatWeeks, maxRepeat) : 0;
+  // 26: the most later dates one pack purchase can carry (MAX_EXTRA_PACK_SESSIONS on the server).
+  const maxRepeat = repeatFrom ? Math.max(0, Math.min(26, repeatCandidates.length, Math.floor(repeatFrom.remaining / count) - 1)) : 0;
+  const repeatCount = payWith === "credit" || buyingPack ? Math.min(repeatWeeks, maxRepeat) : 0;
 
   // Group upcoming sessions by date so the user picks a date, then a time.
   // Times past their booking cut-off are left out: the server would refuse
@@ -1623,6 +1636,7 @@ export default function BookingPage() {
         ...(medicalNote.trim() ? { medical_disclosure: medicalNote.trim() } : {}),
         ...(infoAnswer ? { info_response: infoAnswer } : {}),
         ...(creditApplyCents > 0 ? { use_credit: true } : {}),
+        ...(repeatCount > 0 ? { more_session_ids: repeatCandidates.slice(0, repeatCount).map((s) => s.id) } : {}),
       });
       if (url) window.location.href = url;
       else setErr("Could not start checkout — please try again.");
@@ -2155,7 +2169,7 @@ export default function BookingPage() {
 
   // Packs on sale here, or credits the parent already has: with neither there is no pack to choose.
   const packChoices = (packagesOpen || datesMode) && (packs.length > 0 || purchases.length > 0);
-  const selectedPack = payWith.startsWith("pack:") ? packs.find((p) => p.id === payWith.slice(5)) : undefined;
+  const selectedPack = buyingPack;
   // A trial or single session of a term is charged at the term's own trial /
   // single price (by /api/terms/checkout), not the activity's.
   // The price of the group the family picked (00275), not one price for the whole term.
@@ -3004,7 +3018,7 @@ export default function BookingPage() {
                               : `A trial is for one child. Each child can have ${(sessionTrial?.limit ?? 1) > 1 ? `${sessionTrial!.limit} trials` : "one trial"} with ${providerLabel}. Packs and make-up credit can't be used on it.`}
                           </p>
                         )}
-                        {payWith === "credit" && maxRepeat > 0 && (
+                        {(payWith === "credit" || buyingPack) && maxRepeat > 0 && (
                           <div className="mt-3 rounded-[10px] border border-[#EBE3E5] bg-[#FBF8FA] p-3">
                             <label className="block text-sm font-black" htmlFor="repeat-weeks">Book more weeks in one go</label>
                             <select
@@ -3023,7 +3037,9 @@ export default function BookingPage() {
                             <p className="mt-1.5 text-xs font-semibold text-[#59658d]">
                               {repeatCount > 0
                                 ? `Books ${sgDay(selected?.starts_at ?? "")} and ${repeatCandidates.slice(0, repeatCount).map((x) => sgDay(x.starts_at)).join(", ")}.`
-                                : "Your credits can cover the same class on later weeks too."}
+                                : buyingPack
+                                  ? "This pack can cover the same class on later weeks too. Any credits left stay on your pack."
+                                  : "Your credits can cover the same class on later weeks too."}
                             </p>
                           </div>
                         )}

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchAll } from '@/lib/admin-test-data';
-import { classifyParent, type AccountKind } from '@/lib/admin-test-rules';
+import { PAID_HOW_COLUMNS, classifyParent, isPaidOutside, type AccountKind, type PaidHow } from '@/lib/admin-test-rules';
 import { getStripe } from '@/lib/stripe';
 
 /**
@@ -152,8 +152,8 @@ async function build(admin: SupabaseClient, now: number, fresh: boolean): Promis
       admin.from('children').select('parent_id, name, date_of_birth, interests').range(f, t)),
     fetchAll<{ user_id: string; preferred_regions: string[] | null; interests: string[] | null }>((f, t) =>
       admin.from('user_preferences').select('user_id, preferred_regions, interests').range(f, t)),
-    fetchAll<{ id: string; user_id: string; session_id: string; status: string; payment_status: string; amount: number | null; created_at: string }>((f, t) =>
-      admin.from('bookings').select('id, user_id, session_id, status, payment_status, amount, created_at').range(f, t)),
+    fetchAll<{ id: string; user_id: string; session_id: string; status: string; payment_status: string; amount: number | null; package_purchase_id: string | null; created_at: string } & PaidHow>((f, t) =>
+      admin.from('bookings').select(`id, user_id, session_id, status, payment_status, amount, package_purchase_id, created_at, ${PAID_HOW_COLUMNS}` as string).range(f, t) as never),
     // Only future sessions matter (for "upcoming"), which is far fewer rows than all of them.
     fetchAll<{ id: string }>((f, t) =>
       admin.from('activity_sessions').select('id').gt('starts_at', new Date(now).toISOString()).range(f, t)),
@@ -243,13 +243,14 @@ async function build(admin: SupabaseClient, now: number, fresh: boolean): Promis
     // spent: BabyBrain gives a credit or make-up token back, never the card payment. So it counts
     // towards Spend and nowhere else (not Bookings, Upcoming or Last booking).
     if (b.status === 'cancelled') {
-      if (b.payment_status === 'paid' && !testPaidIds.has(b.id)) a.spend += Number(b.amount ?? 0);
+      if (b.payment_status === 'paid' && !testPaidIds.has(b.id) && !isPaidOutside(b)) a.spend += Number(b.amount ?? 0);
       aggBy.set(b.user_id, a);
       continue;
     }
     a.bookings += 1;
     if (future.has(b.session_id) && b.status !== 'completed') a.upcoming += 1;
-    if (b.payment_status === 'paid' && !testPaidIds.has(b.id)) a.spend += Number(b.amount ?? 0);
+    // Paid outside BabyBrain: a real booking, but not money the parent spent here.
+    if (b.payment_status === 'paid' && !testPaidIds.has(b.id) && !isPaidOutside(b)) a.spend += Number(b.amount ?? 0);
     const at = Date.parse(b.created_at);
     if (a.last === null || at > a.last) a.last = at;
     aggBy.set(b.user_id, a);

@@ -320,7 +320,7 @@ export default function MetricsView({ onOpenParents, onOpenBookings, onGoTab }: 
         ['Bookings (7d)', m.bookings.last7, C.pink, undefined, B({ date_by: 'booked', from: sgDay_(6 * 864e5), to: sgDay_(0) })],
         ['Bookings (30d)', m.health.bookings30, C.pink, undefined, B({ date_by: 'booked', from: sgDay_(30 * 864e5), to: sgDay_(0) })],
         ['Bookings (all)', m.totals.bookings, C.muted, undefined, B({})],
-        ['Manual bookings', m.health.bookingSplit.manual, C.blue, 'Added by vendors, no parent account', B({ pay: 'manual' })],
+        ['Manual bookings', m.health.bookingSplit.manual, C.blue, 'Added by vendors: names typed in, or paid outside BabyBrain', B({ pay: 'manual,outside' })],
         ['Paid bookings', m.health.bookingSplit.paid, C.green, `${sgdDollars(m.health.bookingSplit.paidAmount)} paid online`, B({ pay: 'amount' })],
         ['Free / package', m.health.bookingSplit.other, C.muted, 'Free classes and package credits', B({ pay: 'free,credit,token,unpaid' })],
         ['Cancellation rate (30d)', pctText(m.health.cancellationRate), C.text, `${m.health.cancelled30} cancelled`, B({ status: 'cancelled', date_by: 'booked', from: sgDay_(30 * 864e5), to: sgDay_(0) })],

@@ -116,6 +116,8 @@ type ParentDetailT = {
     id: string; status: string; payment_status: string; amount: number | null; created_at: string; guest_name: string | null;
     /** Set when the seat was booked with a package credit (one booking row = one credit). */
     package_purchase_id: string | null; cancel_refund_mode: 'refund' | 'none' | null;
+    /** The vendor added it and marked it as paid outside BabyBrain. */
+    paid_outside?: boolean;
     session: { starts_at: string; activity: { title: string } | null } | null;
   }[];
   isTest: boolean; override: 'auto' | 'test' | 'real'; testSource: 'manual' | 'auto' | null; testReason: string | null;
@@ -172,6 +174,7 @@ function ParentDetail({ id, onClose, onChanged, interestName }: { id: string; on
         {pk?.package?.name && <div style={{ color: C.muted, fontSize: 11 }}>{pk.package.name}</div>}
       </>;
     }
+    if (b.paid_outside) return <>{sgdDollars(Number(b.amount))}<div style={{ color: C.muted, fontSize: 11 }}>Paid outside BabyBrain</div></>;
     return b.payment_status === 'paid' && b.amount != null ? sgdDollars(Number(b.amount)) : b.payment_status === 'refunded' ? 'Refunded' : dash;
   };
   // Sections that can be folded away (the long ones); a closed one keeps just its title row.

@@ -4,7 +4,8 @@ import { requireAdmin } from '@/lib/admin';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { fetchAll, testProviderIds } from '@/lib/admin-test-data';
 import {
-  bookingBucket, classifyParent, countsAsParent, isLiveEarning, isManualBooking, isNeverConfirmed, isParentBooking,
+  PAID_HOW_COLUMNS, bookingBucket, classifyParent, countsAsParent, isLiveEarning, isManualBooking, isNeverConfirmed, isParentBooking,
+  type PaidHow,
 } from '@/lib/admin-test-rules';
 
 /**
@@ -47,8 +48,8 @@ export async function GET(request: Request) {
     id: string; user_id: string; session_id: string; status: string; payment_status: string; amount: number | null;
     package_purchase_id: string | null; cancelled_from_status?: string | null; created_at: string;
     booking_group_id: string | null;
-  };
-  const bookingCols: string = `id, user_id, session_id, status, payment_status, amount, package_purchase_id, created_at, booking_group_id${hasCancelOrigin ? ', cancelled_from_status' : ''}`;
+  } & PaidHow;
+  const bookingCols: string = `id, user_id, session_id, status, payment_status, amount, package_purchase_id, created_at, booking_group_id, ${PAID_HOW_COLUMNS}${hasCancelOrigin ? ', cancelled_from_status' : ''}`;
 
   const [providers, parents, activities, sessions, bookings, reviews, earnings, vendorSubs, plusSubs] =
     await Promise.all([
@@ -141,6 +142,10 @@ export async function GET(request: Request) {
         payment_status: seats.some((s) => s.payment_status === 'paid') ? 'paid' : seats[0].payment_status,
         amount: seats.reduce((t, s) => t + (s.payment_status === 'paid' ? Number(s.amount ?? 0) : 0), 0),
         package_purchase_id: seats.find((s) => s.package_purchase_id)?.package_purchase_id ?? null,
+        stripe_payment_intent: seats.find((s) => s.stripe_payment_intent)?.stripe_payment_intent ?? null,
+        paid_by_credit: seats.some((s) => s.paid_by_credit),
+        credit_cents: seats.reduce((t, s) => t + Number(s.credit_cents ?? 0), 0),
+        monthly_invoice_id: seats.find((s) => s.monthly_invoice_id)?.monthly_invoice_id ?? null,
       };
     });
   const liveReviews = reviews.filter((r) => liveParent(r.user_id) && liveProvider(providerOfActivity.get(r.activity_id) ?? ''));
@@ -242,7 +247,7 @@ export async function GET(request: Request) {
   const capacity = upcoming.reduce((t, s) => t + (s.capacity ?? 0), 0);
   const filled = upcoming.reduce((t, s) => t + Math.min(held.get(s.id) ?? 0, s.capacity ?? 0), 0);
   // Every live booking falls in exactly one of these, so the three add up to "Bookings (all)":
-  // manual = added by a vendor with no parent account (guest roster entry); paid = the parent
+  // manual = added by a vendor (a typed name, or a parent marked as paid outside BabyBrain); paid = the parent
   // paid online; the rest are free classes, package credits and refunded bookings.
   const manualBookings = liveEntries.filter((b) => bookingBucket(b) === 'manual');
   const paidBookings = liveEntries.filter((b) => bookingBucket(b) === 'paid');

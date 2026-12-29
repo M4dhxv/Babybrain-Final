@@ -7,7 +7,7 @@ import { appOrigin } from '@/lib/cors';
 import { computeSplit, getTerms } from '@/lib/commercials';
 import { companionSettingsFor, packCompanionMetadata, validateCompanions } from '@/lib/companions';
 import { creditBalance, newHoldId, releaseHold, reserveCredit, settleHold } from '@/lib/make-up-credit';
-import { purchasePackageAndBook } from '@/lib/stripe-package-purchase';
+import { extraSessionsMetadata, MAX_EXTRA_PACK_SESSIONS, purchasePackageAndBook } from '@/lib/stripe-package-purchase';
 import { notifyPackagePurchased } from '@/lib/notify-package-purchased';
 import type Stripe from 'stripe';
 
@@ -18,7 +18,10 @@ import type Stripe from 'stripe';
  * purchase_package_and_book, migration 00162).
  * Body: { package_id: string, activity_session_id?: string, child_id?: string,
  *   quantity?: number, guest_names?: string[], policies_accepted?: string[],
- *   medical_disclosure?: string, info_response?: string }
+ *   medical_disclosure?: string, info_response?: string, more_session_ids?: string[] }
+ *
+ * more_session_ids: later dates of the same class to book with the same pack (issues sheet, 17 Dec),
+ * booked for the same party right after the first one (book_pack_sessions, migration 00300).
  *
  * activity_session_id/child_id/quantity/etc. are only present when checkout
  * was started from a specific class's booking page — QA: buying the pack
@@ -40,6 +43,7 @@ export async function POST(request: Request) {
     info_response: infoResponse,
     companions: rawCompanions,
     use_credit: useCredit,
+    more_session_ids: rawMoreSessions,
   } = (await request.json().catch(() => ({}))) as {
     package_id?: string;
     activity_session_id?: string;
@@ -53,6 +57,7 @@ export async function POST(request: Request) {
     companions?: unknown;
     /** Pay with the parent's make-up token balance with this vendor first; the card pays the rest (00276). */
     use_credit?: boolean;
+    more_session_ids?: unknown;
   };
   if (!packageId) {
     return NextResponse.json({ error: 'package_id required' }, { status: 400 });
@@ -204,6 +209,42 @@ export async function POST(request: Request) {
     }
   }
 
+  // The later dates picked with the pack: checked before anything is paid, by the rules the first one just passed.
+  // The booking itself checks again and skips a date that has closed since, leaving its credits on the pack.
+  const moreSessionIds = activitySessionId && Array.isArray(rawMoreSessions)
+    ? [...new Set(rawMoreSessions.map(String))].filter((id) => id !== activitySessionId)
+    : [];
+  if (moreSessionIds.length > 0) {
+    if (moreSessionIds.length > MAX_EXTRA_PACK_SESSIONS || quantity * (moreSessionIds.length + 1) > pkg.credits) {
+      return NextResponse.json({ error: `This pack has ${pkg.credits} credits — not enough for all of those dates. Pick fewer.` }, { status: 400 });
+    }
+    const db = admin as unknown as SupabaseClient;
+    const { data: rows, error: rowsError } = await db
+      .from('activity_sessions')
+      .select('id, activity_id, starts_at, status, bookings_paused, is_trial, booking_cutoff_minutes, activities(booking_cutoff_minutes), term_slots(offer_package, terms(allow_packages))')
+      .in('id', [activitySessionId as string, ...moreSessionIds]);
+    if (rowsError) {
+      console.error('[stripe/package] could not read the later dates:', rowsError.message);
+      return NextResponse.json({ error: 'Could not start checkout — please try again.' }, { status: 503 });
+    }
+    const all = (rows ?? []) as unknown as Array<{
+      id: string; activity_id: string; starts_at: string; status: string | null; bookings_paused: boolean | null;
+      is_trial: boolean | null; booking_cutoff_minutes: number | null;
+      activities: { booking_cutoff_minutes: number | null } | null;
+      term_slots: { offer_package: boolean | null; terms: { allow_packages: boolean } | null } | null;
+    }>;
+    const first = all.find((s) => s.id === activitySessionId);
+    const later = all.filter((s) => s.id !== activitySessionId);
+    const bookable = (s: (typeof all)[number]) =>
+      s.activity_id === first?.activity_id &&
+      s.status !== 'cancelled' && !s.bookings_paused && !s.is_trial &&
+      (s.term_slots == null || (s.term_slots.offer_package ?? s.term_slots.terms?.allow_packages) !== false) &&
+      new Date(s.starts_at).getTime() - (s.booking_cutoff_minutes ?? s.activities?.booking_cutoff_minutes ?? 15) * 60_000 > now.getTime();
+    if (later.length !== moreSessionIds.length || !later.every(bookable)) {
+      return NextResponse.json({ error: 'One of the later dates can’t be booked any more. Refresh the page and pick again.' }, { status: 409 });
+    }
+  }
+
   const origin = appOrigin(request);
 
   // What rides along to the purchase: the same keys whether a card pays or credit does.
@@ -218,6 +259,7 @@ export async function POST(request: Request) {
           activity_session_id: activitySessionId,
           quantity: String(quantity),
           ...companionMeta,
+          ...extraSessionsMetadata(moreSessionIds),
           ...(childId ? { child_id: childId } : {}),
           ...(guestNames && guestNames.length
             ? { guest_names: JSON.stringify(guestNames.slice(0, 19).map((n) => String(n).slice(0, 80))) }

@@ -31,16 +31,19 @@ export async function notifyPackagePurchased(
       // The class the purchase auto-booked, if any (autoBookPackageSession).
       admin
         .from('bookings')
-        .select('activity_sessions(activities(title))')
-        .eq('package_purchase_id', params.purchaseId)
-        .limit(1),
+        .select('session_id, activity_sessions(activities(title))')
+        .eq('package_purchase_id', params.purchaseId),
     ]);
 
     // What's actually left, not what the pack started with. Falls back to the
     // package total only if the purchase row can't be read back.
     const creditsLeft = purchase?.credits_remaining ?? params.credits;
     const bookedSession = bookedRows?.[0]?.activity_sessions as unknown as { activities: { title: string } | null } | null;
-    const bookedActivity = bookedRows?.length ? (bookedSession?.activities?.title ?? 'a class') : null;
+    // Several dates can be booked with the pack in one go (00300).
+    const dates = new Set((bookedRows ?? []).map((r) => r.session_id)).size;
+    const bookedActivity = bookedRows?.length
+      ? `${bookedSession?.activities?.title ?? 'a class'}${dates > 1 ? ` (${dates} dates)` : ''}`
+      : null;
 
     // A pack tied to exactly one class can deep-link straight to booking it
     // (same rule PackageCard.bookHref uses); a pack spanning several classes,

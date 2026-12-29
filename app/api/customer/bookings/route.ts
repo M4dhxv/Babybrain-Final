@@ -212,11 +212,12 @@ async function eventAccessFor(
 async function claimableSeats(admin: Admin, rows: Array<{ status: string; session_id: string | null }>) {
   const claimable = new Set<string>();
   const openFree = new Set<string>();
+  const invited = new Set<string>();
   const termKinds = new Map<string, string>();
   const wlSessionIds = [
     ...new Set(rows.filter((r) => r.status === 'waitlisted').map((r) => r.session_id).filter(Boolean)),
   ] as string[];
-  if (!wlSessionIds.length) return { claimable, openFree, termKinds };
+  if (!wlSessionIds.length) return { claimable, openFree, invited, termKinds };
 
   const [{ data: sess }, { data: sessBookings }] = await Promise.all([
     admin
@@ -347,7 +348,8 @@ async function claimableSeats(admin: Admin, rows: Array<{ status: string; sessio
       if (free >= needed) claimable.add(b.id);
     }
   }
-  return { claimable, openFree, termKinds };
+  for (const b of sessBookings ?? []) if (b.waitlist_pay_invited) invited.add(b.id);
+  return { claimable, openFree, invited, termKinds };
 }
 
 const BOOKING_COLUMNS =
@@ -459,12 +461,12 @@ export async function GET(request: Request) {
   // matches a waitlisted one (active-only, isActive above always keeps
   // waitlisted rows out of history) — running either for the scope that
   // can't use it would just be a wasted round trip.
-  const [redeemedByToken, autoCompensated, { claimable, openFree, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity, addPeopleActivities, activityTrials] = await Promise.all([
+  const [redeemedByToken, autoCompensated, { claimable, openFree, invited, termKinds }, eventTickets, eventAccess, bookingTerm, addonsByBooking, companionByActivity, addPeopleActivities, activityTrials] = await Promise.all([
     redeemedTokensFor(admin, allIds),
     scope === 'history' ? autoCompensatedFor(admin, allIds) : Promise.resolve(new Set<string>()),
     scope === 'active'
       ? claimableSeats(admin, rows)
-      : Promise.resolve({ claimable: new Set<string>(), openFree: new Set<string>(), termKinds: new Map<string, string>() }),
+      : Promise.resolve({ claimable: new Set<string>(), openFree: new Set<string>(), invited: new Set<string>(), termKinds: new Map<string, string>() }),
     eventTicketsFor(admin, user.id, rows),
     eventAccessFor(admin, user.id, rows),
     termKindsFor(admin, allIds),
@@ -540,6 +542,8 @@ export async function GET(request: Request) {
       can_add_people: !!sess?.activity_id && addPeopleActivities.has(sess.activity_id),
       // A waitlisted booking with a seat waiting for it — show "Book now".
       can_claim: claimable.has(r.id),
+      // The provider kept this place for them (a promoted or vendor-added place): not a race with the waitlist.
+      pay_invited: claimable.has(r.id) && invited.has(r.id),
       // The same on a free class, where "Book now" opens the booking page.
       spot_open: openFree.has(r.id),
       // A waitlist place on a term session (00259): how it was booked, so the

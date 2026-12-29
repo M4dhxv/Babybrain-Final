@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { getStreamServerClient, sessionChannelId, termChannelId, SUPPORT_USER_ID } from '@/lib/stream';
+import { getStreamServerClient, sessionChannelId, termChannelId, waitlistChannelId, SUPPORT_USER_ID } from '@/lib/stream';
 
 /** Booking statuses that entitle a parent to the slot's group chat. */
 export const LIVE_BOOKING_STATUSES = ['pending', 'confirmed', 'completed'] as const;
@@ -25,12 +25,16 @@ async function activeStaffIds(admin: Admin, providerId: string): Promise<string[
  * members. Idempotent: the channel id is deterministic (sessionChannelId), so
  * the vendor's "Message parents" and a parent's "Class group chat" always land
  * on the same channel, whichever created it first.
+ *
+ * `audience: 'waitlist'` is a separate channel for the families waiting for a place (sheet 17 Nov): they
+ * are never put in the booked families' chat, nor the other way round.
  */
 export async function ensureSessionChannel(
   admin: Admin,
   sessionId: string,
   parentIds: string[],
   createdBy: string,
+  audience: 'booked' | 'waitlist' = 'booked',
 ): Promise<{ channelId: string; memberCount: number } | null> {
   const { data: sessionRow } = await admin
     .from('activity_sessions')
@@ -57,7 +61,8 @@ export async function ensureSessionChannel(
   const nameById = Object.fromEntries((profiles ?? []).map((p) => [p.id, p.full_name]));
 
   const stream = getStreamServerClient();
-  const channelId = sessionChannelId(sessionId);
+  const waitlist = audience === 'waitlist';
+  const channelId = waitlist ? waitlistChannelId(sessionId) : sessionChannelId(sessionId);
   const members = [...new Set([...parentIds, ...staffIds])];
 
   await stream.upsertUsers([
@@ -68,8 +73,8 @@ export async function ensureSessionChannel(
   const channel = stream.channel('messaging', channelId, {
     members,
     created_by_id: createdBy,
-    name: `${activity.title} — ${slotLabel(sessionRow.starts_at)}`,
-    bb_kind: 'session',
+    name: `${waitlist ? 'Waitlist: ' : ''}${activity.title} — ${slotLabel(sessionRow.starts_at)}`,
+    bb_kind: waitlist ? 'waitlist' : 'session',
     bb_provider_id: providerId,
     bb_activity_id: sessionRow.activity_id,
     bb_session_id: sessionId,
@@ -154,11 +159,20 @@ export async function revokeStaleAccess(
     {},
     { limit: 100, state: false, watch: false },
   );
+  // Sessions this parent is still waiting for, read only if one of the chats is a waitlist's.
+  let waitingOn: Set<string> | null = null;
   for (const ch of found) {
     // A term's group chat (ensureTermChannel) follows the term's enrolments, not single sessions.
     if ((ch.data as { bb_kind?: string } | undefined)?.bb_kind === 'term') continue;
     const sid = (ch.data as { bb_session_id?: string } | undefined)?.bb_session_id;
-    if (sid && keepSessionIds.has(sid)) continue;
+    if ((ch.data as { bb_kind?: string } | undefined)?.bb_kind === 'waitlist') {
+      // Follows the waitlist, not the bookings: getting a place (or leaving the queue) ends it.
+      if (!waitingOn) {
+        const { data } = await admin.from('bookings').select('session_id').eq('user_id', parentId).eq('status', 'waitlisted');
+        waitingOn = new Set((data ?? []).map((b: { session_id: string }) => b.session_id));
+      }
+      if (sid && waitingOn.has(sid)) continue;
+    } else if (sid && keepSessionIds.has(sid)) continue;
     try {
       await ch.removeMembers([parentId]);
     } catch (e) {

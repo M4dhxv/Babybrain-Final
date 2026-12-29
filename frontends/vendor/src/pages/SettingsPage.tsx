@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { LoadingRows } from '@/components/Skeletons';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { User, MapPin, Users, Shield, Store, Pencil, FileText, ImageUp, Globe, Mail, Phone, MessageCircle, Hash, CheckCircle, Plus, X, Save, Plug, Eye, EyeOff, RefreshCw, LogOut, Copy, Check, ExternalLink, ChevronDown, Trash2, ScrollText, Lock, Megaphone, Crop, Bell } from 'lucide-react';
+import { User, MapPin, Users, Shield, Store, Pencil, FileText, ImageUp, Globe, Mail, Phone, MessageCircle, Hash, CheckCircle, Plus, X, Save, Plug, Eye, EyeOff, RefreshCw, LogOut, Copy, Check, ExternalLink, ChevronDown, Trash2, ScrollText, Lock, Megaphone, Crop, Bell, AtSign } from 'lucide-react';
+import { SOCIAL_KEYS, SOCIAL_LABEL, socialUrl } from '@/lib/socialLinks';
 import { Button } from '@/components/ui/button';
 import { WixApiKeyHelp, WixApiKeyHelpTrigger } from '@/components/WixApiKeyHelp';
 import { RainbowLoader } from '@/components/ui/rainbow-loader';
@@ -152,9 +153,14 @@ type MemberProfileLite = { full_name: string | null; job_title: string | null; p
 const emptyProfileForm = {
   business_name: '', vendor_category: '' as VendorCategory | '', description: '',
   logo_url: '', cover_image_url: '', contact_phone: '', contact_email: '', whatsapp: '', website: '',
+  instagram: '', tiktok: '', facebook: '',
   address: '', postal_code: '', uen: '',
   gallery_urls: [] as string[],
 };
+
+/** The saved social pages (providers.social is free-form JSON, also written by the admin portal). */
+const socialOf = (p: { social?: unknown }) =>
+  ((p.social && typeof p.social === 'object' && !Array.isArray(p.social) ? p.social : {}) as Record<string, string | null | undefined>);
 
 export default function SettingsPage() {
   const { provider, role, session, refreshProvider, signOut } = useAuth();
@@ -250,6 +256,9 @@ export default function SettingsPage() {
       contact_email: provider.contact_email ?? '',
       whatsapp: provider.whatsapp ?? '',
       website: provider.website ?? '',
+      instagram: socialOf(provider).instagram ?? '',
+      tiktok: socialOf(provider).tiktok ?? '',
+      facebook: socialOf(provider).facebook ?? '',
       address: provider.address ?? '',
       postal_code: provider.postal_code ?? '',
       uen: provider.uen ?? '',
@@ -355,6 +364,11 @@ export default function SettingsPage() {
 
   async function saveProfile() {
     if (!provider) return;
+    const badSocial = SOCIAL_KEYS.find((k) => form[k].trim() && !socialUrl(k, form[k]));
+    if (badSocial) {
+      setProfileError(`That doesn't look like a ${SOCIAL_LABEL[badSocial]} page. Enter your handle (e.g. @yourname) or the link to your page.`);
+      return;
+    }
     setSaving(true);
     setSaved(false);
     setProfileError(null);
@@ -374,6 +388,12 @@ export default function SettingsPage() {
       contact_email: form.contact_email || null,
       whatsapp: form.whatsapp || null,
       website: form.website || null,
+      social: {
+        ...socialOf(provider),
+        instagram: form.instagram.trim() || null,
+        tiktok: form.tiktok.trim() || null,
+        facebook: form.facebook.trim() || null,
+      },
       address: form.address || null,
       postal_code: form.postal_code || null,
       /* Re-geocode from the postal code so a moved business moves its map pin
@@ -404,6 +424,9 @@ export default function SettingsPage() {
         contact_email: provider.contact_email ?? '',
         whatsapp: provider.whatsapp ?? '',
         website: provider.website ?? '',
+        instagram: socialOf(provider).instagram ?? '',
+        tiktok: socialOf(provider).tiktok ?? '',
+        facebook: socialOf(provider).facebook ?? '',
         address: provider.address ?? '',
         postal_code: provider.postal_code ?? '',
         uen: provider.uen ?? '',
@@ -571,6 +594,7 @@ export default function SettingsPage() {
                   <ReadField icon={Mail} label="Email" value={form.contact_email} />
                   <ReadField icon={MessageCircle} label="WhatsApp" value={form.whatsapp} />
                   <ReadField icon={Globe} label="Website" value={form.website} />
+                  {SOCIAL_KEYS.map((k) => <ReadField key={k} icon={AtSign} label={SOCIAL_LABEL[k]} value={form[k]} />)}
                 </section>
                 <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <ReadField icon={MapPin} label="Address" value={form.address} />
@@ -631,6 +655,12 @@ export default function SettingsPage() {
                     <label className="text-xs text-gray-500 mb-1 block">Website</label>
                     <input className={inputCls} value={form.website} onChange={(e) => setForm({ ...form, website: e.target.value })} />
                   </div>
+                  {SOCIAL_KEYS.map((k) => (
+                    <div key={k}>
+                      <label htmlFor={`social-${k}`} className="text-xs text-gray-500 mb-1 block">{SOCIAL_LABEL[k]}</label>
+                      <input id={`social-${k}`} className={inputCls} placeholder="@yourname or a link" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+                    </div>
+                  ))}
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>

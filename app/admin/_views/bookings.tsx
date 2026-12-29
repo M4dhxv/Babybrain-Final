@@ -8,7 +8,7 @@ import CreateBookingModal from './createBooking';
 
 // ---- Bookings: every booking, filterable, with a drop-down of full details ----
 
-type PayVia = 'amount' | 'credit' | 'token' | 'free' | 'unpaid' | 'manual';
+type PayVia = 'amount' | 'outside' | 'credit' | 'token' | 'free' | 'unpaid' | 'manual';
 type BookingRow = {
   id: string; isManual: boolean; isTest: boolean;
   parent: { id: string; name: string; email: string; postal: string | null } | null;
@@ -37,7 +37,7 @@ type Filters = {
 /** Out of the box the list shows bookings paid for, covered by a credit or token, or free (free trials and $0 classes:
  *  sheet 11 Dec, row 113, they were hidden until "Free" was ticked); abandoned checkouts and manual roster entries are
  *  opt-in. */
-const DEFAULT_PAY = 'amount,credit,token,free';
+const DEFAULT_PAY = 'amount,outside,credit,token,free';
 const NO_FILTERS: Filters = { q: '', vendor: '', activity: '', pay: DEFAULT_PAY, date_by: 'class', from: '', to: '', price_min: '', price_max: '', postal: '', status: '', test: 'hide', hide_abandoned: '' };
 // hide_abandoned has no control of its own: Metrics links switch it on and a chip under the filters shows it.
 const ADVANCED: (keyof Filters)[] = ['price_min', 'price_max', 'postal', 'status', 'test'];
@@ -53,10 +53,10 @@ function filtersFromUrl(): Filters {
 }
 
 const PAY_LABEL: Record<PayVia, string> = {
-  amount: 'Amount', credit: 'Credit', token: 'Make-up token', free: 'Free', unpaid: 'Abandoned pay', manual: '—',
+  amount: 'Amount', outside: 'Paid outside BabyBrain', credit: 'Credit', token: 'Make-up token', free: 'Free', unpaid: 'Abandoned pay', manual: '—',
 };
 const PAY_OPTIONS = [
-  { id: 'amount', label: 'Amount paid' }, { id: 'credit', label: 'Credit' }, { id: 'token', label: 'Make-up token' },
+  { id: 'amount', label: 'Paid on BabyBrain' }, { id: 'outside', label: 'Paid outside BabyBrain' }, { id: 'credit', label: 'Credit' }, { id: 'token', label: 'Make-up token' },
   { id: 'free', label: 'Free' }, { id: 'unpaid', label: 'Abandoned pay' }, { id: 'manual', label: 'Manual booking' },
 ];
 const STATUS_OPTIONS = [
@@ -68,7 +68,7 @@ const dash = <span style={{ color: C.muted }}>—</span>;
 
 /** The Amount column: money (SGD) for a paid class, credits ("2 c") for a package, a count for make-up tokens. */
 function amountText(r: BookingRow): React.ReactNode {
-  if (r.payVia === 'amount' && r.amount != null) return sgdDollars(r.amount);
+  if ((r.payVia === 'amount' || r.payVia === 'outside') && r.amount != null) return sgdDollars(r.amount);
   if (r.payVia === 'credit') return `${r.credits} c`;
   if (r.payVia === 'token') return `${r.tokens} token${r.tokens === 1 ? '' : 's'}`;
   return dash;
@@ -311,7 +311,7 @@ export default function BookingsView({ onOpenParents }: { onOpenParents: (f: Par
                         {sgDay(r.bookedAt)}<div style={{ color: C.muted, fontSize: 12 }}>{sgClock(r.bookedAt)}</div>
                       </td>
                       <td style={{ ...td(), textAlign: 'center' }}>{r.isManual && r.childCount === 1 && !r.childNames.length ? dash : r.childCount}</td>
-                      <td style={td()}>{r.payVia === 'manual' ? dash : r.payVia === 'unpaid' ? <Badge tone="amber">Abandoned pay</Badge> : PAY_LABEL[r.payVia]}</td>
+                      <td style={td()}>{r.payVia === 'manual' ? dash : r.payVia === 'unpaid' ? <Badge tone="amber">Abandoned pay</Badge> : r.payVia === 'outside' ? <Badge tone="grey">{PAY_LABEL.outside}</Badge> : PAY_LABEL[r.payVia]}</td>
                       <td style={{ ...td(), textAlign: 'center', whiteSpace: 'nowrap' }}>{amountText(r)}</td>
                       <td style={td()}>
                         <button type="button" onClick={() => setOpenRow(open ? null : r.id)} aria-expanded={open} aria-label={open ? 'Hide booking details' : 'Show booking details'}
@@ -335,6 +335,7 @@ export default function BookingsView({ onOpenParents }: { onOpenParents: (f: Par
                               {r.isManual && field('Added by', 'The vendor, by hand (no parent account)')}
                             </div>
                             <div>
+                              {r.payVia === 'outside' && field('Added by', 'The vendor, who marked it as paid outside BabyBrain. No money came through BabyBrain.')}
                               {field('Payment status', r.details.paymentStatus)}
                               {field('Class price', r.classPrice != null ? sgdDollars(r.classPrice) : dash)}
                               {field('Paid per class', r.amount != null ? sgdDollars(r.amount) : dash)}

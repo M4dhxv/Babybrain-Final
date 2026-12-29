@@ -53,7 +53,7 @@ import { TimePicker } from '@/components/ui/time-picker';
 import { DatePicker } from '@/components/ui/date-picker';
 import { DurationInput } from '@/components/DurationInput';
 import { formatMinutes } from '@/lib/duration';
-import { AgeRangeField } from '@/components/AgeRangeField';
+import { AgeRangeField, MAX_MONTHS } from '@/components/AgeRangeField';
 import { Switch } from '@/components/ui/switch';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { PoliciesManager } from '@/components/PoliciesManager';
@@ -109,7 +109,9 @@ const FORM_SECTIONS: { id: string; title: string; icon: LucideIcon; tone: Tone }
  * columns sat flush and "Community Events" ran straight into "Singapore Zoo".
  */
 const TABLE_COLS =
-  'grid min-w-[1180px] gap-x-4 grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_minmax(0,0.9fr)_minmax(0,0.6fr)_minmax(0,0.6fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.35fr)]';
+  'grid min-w-[1180px] gap-x-4 grid-cols-[2rem_minmax(0,2fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_minmax(0,0.9fr)_minmax(0,0.6fr)_minmax(0,0.6fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)]';
+/** The longest activity description, in characters (sheet 7 Nov: raised from 500). */
+const DESCRIPTION_MAX = 1000;
 
 const ageLabel = (min: number, max: number) => {
   const f = (m: number) => (m < 24 ? `${m}m` : `${Math.round((m / 12) * 10) / 10}y`);
@@ -1769,7 +1771,7 @@ export default function ActivitiesPage() {
       return;
     }
     // Say so instead of quietly clamping an out-of-range age or cut-off on save.
-    if (form.age_max_months && Number(form.age_max_months) > 132) { setFormError('Maximum age can be at most 132 months (11 years).'); return; }
+    if (form.age_max_months && Number(form.age_max_months) > MAX_MONTHS) { setFormError('Maximum age can be at most 192 months (16 years).'); return; }
     if (form.age_min_months && form.age_max_months && Number(form.age_min_months) > Number(form.age_max_months)) {
       setFormError("Minimum age can't be higher than the maximum age.");
       return;
@@ -1829,7 +1831,7 @@ export default function ActivitiesPage() {
       age_min_months: Math.max(0, form.age_min_months ? Number(form.age_min_months) : 0),
       // BabyBrain lists activities for children up to 11, so an unstated upper
       // age can't default to adulthood — 216 was putting listings past the cap.
-      age_max_months: Math.min(132, form.age_max_months ? Number(form.age_max_months) : 132),
+      age_max_months: Math.min(MAX_MONTHS, form.age_max_months ? Number(form.age_max_months) : MAX_MONTHS),
       // Price, capacity and venue are Wix's for a linked activity and are
       // re-synced on every run, so writing them back from this form would only
       // survive to the next tick. Omitted entirely rather than round-tripped —
@@ -2116,8 +2118,8 @@ export default function ActivitiesPage() {
     if (form.title.trim() && !form.description.trim()) warn('about', 'A short description helps parents choose. It shows on the activity page.');
     const ageMin = form.age_min_months === '' ? null : Number(form.age_min_months);
     const ageMax = form.age_max_months === '' ? null : Number(form.age_max_months);
-    if (ageMax != null && ageMax > 132) err('where', 'Maximum age can be at most 132 months (11 years).');
-    if (ageMin != null && ageMin > 132) err('where', 'Minimum age can be at most 132 months (11 years).');
+    if (ageMax != null && ageMax > MAX_MONTHS) err('where', 'Maximum age can be at most 192 months (16 years).');
+    if (ageMin != null && ageMin > MAX_MONTHS) err('where', 'Minimum age can be at most 192 months (16 years).');
     if (ageMin != null && ageMax != null && ageMin > ageMax) err('where', "Minimum age can't be higher than the maximum age.");
     // Age range, venue and price are required (pink asterisk, sheet 3 Dec): errors, not suggestions.
     if (ageMin == null || ageMax == null) err('where', 'Add age range so parents know if this is suitable for their child.');
@@ -2400,6 +2402,7 @@ export default function ActivitiesPage() {
           <div className="overflow-x-auto">
           {/* Table Header */}
           <div className={cn(TABLE_COLS, 'px-5 py-3 bg-gray-50 text-xs font-medium text-gray-500')}>
+            <div><span className="sr-only">Actions</span></div>
             <div>Activity</div>
             <div>Category</div>
             <div>Location</div>
@@ -2409,7 +2412,6 @@ export default function ActivitiesPage() {
             <div>Rating</div>
             <div>Status</div>
             <div>Updated</div>
-            <div />
           </div>
 
           {/* Table Rows */}
@@ -2424,61 +2426,10 @@ export default function ActivitiesPage() {
                 key={a.id}
                 className={cn(TABLE_COLS, 'px-5 py-4 border-t border-gray-100 items-center hover:bg-gray-50 transition-colors')}
               >
-                <div className="flex min-w-0 items-center gap-3">
-                  <img src={resolveThumbnail(a)} alt={a.title} className="w-12 h-12 flex-shrink-0 rounded-lg object-cover" />
-                  <div className="min-w-0">
-                    <div className="font-medium text-gray-900 text-sm break-words">{a.title}</div>
-                    <div className="text-xs text-gray-500 break-words">{a.vendor_category ?? ''}</div>
-                  </div>
-                </div>
-                <div className="flex min-w-0 flex-col items-start gap-1 text-sm text-gray-700">
-                  <span className="break-words">{categoryName(a.category_id)}</span>
-                  {a.secondary_category_id != null && <span className="break-words">{categoryName(a.secondary_category_id)}</span>}
-                </div>
-                {/* QA: the table was missing location, so a multi-venue vendor
-                    couldn't tell which of their sites a class runs at. */}
-                <div className="min-w-0 text-sm text-gray-700 break-words">
-                  {locations.find((l) => l.id === a.location_id)?.name ?? <span className="text-gray-400">—</span>}
-                </div>
-                <div className="min-w-0 text-sm text-gray-700">{ageLabel(a.age_min_months, a.age_max_months)}</div>
-                <div className="text-sm text-gray-700">{sessionCounts[a.id] ?? 0}<br /><span className="text-xs text-gray-500">Upcoming</span></div>
-                <div className="text-sm text-gray-700">{bookingTotals[a.id] ?? 0}<br /><span className="text-xs text-gray-500">Total</span></div>
-                <div>
-                  {a.rating_count > 0 ? (
-                    <div className="flex items-center gap-1">
-                      <Star className="w-3.5 h-3.5 text-yellow-400 fill-yellow-400" />
-                      <span className="text-sm font-medium text-gray-900">{Number(a.rating_avg).toFixed(1)}</span>
-                      <span className="text-xs text-gray-500">({a.rating_count})</span>
-                    </div>
-                  ) : (
-                    <span className="text-sm text-gray-400">—</span>
-                  )}
-                </div>
-                <div className="flex flex-col items-start gap-1">
-                  <span className={cn(
-                    'inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full',
-                    status === 'Live' ? 'bg-green-300 text-green-800'
-                      : status === 'Draft' ? 'bg-yellow-300 text-yellow-800'
-                      : status === 'Removed' ? 'bg-red-100 text-red-700'
-                      : 'bg-gray-100 text-gray-600'
-                  )} title={
-                    a.wix_removed_at
-                      ? "Unchecked in the Wix import picker — re-check it under Settings > Integrate your Business to bring it back. Already-booked sessions still run."
-                      : a.wix_missing_since
-                        ? "Not found on the currently connected Wix account — reconnect the right account, or re-add this service, to restore it."
-                        : undefined
-                  }>
-                    <div className={cn('w-1.5 h-1.5 rounded-full', status === 'Live' ? 'bg-green-500' : status === 'Draft' ? 'bg-yellow-500' : status === 'Removed' ? 'bg-red-500' : 'bg-gray-400')} />
-                    {status}
-                  </span>
-                  {a.bookings_paused && (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-orange-300 text-orange-800">
-                      <Pause className="w-3 h-3" /> Paused
-                    </span>
-                  )}
-                </div>
-                <div className="min-w-0 text-sm text-gray-500">{fmtDate(a.updated_at)}</div>
-                {/* Radix rather than a hand-rolled absolute panel: the table
+                {/* First column, so it is on screen without scrolling the table sideways
+                    (sheet 15 Dec: vendors could not see the menu at the far right).
+
+                    Radix rather than a hand-rolled absolute panel: the table
                     scrolls inside `overflow-x-auto`, which also clips
                     vertically, so an in-flow menu on the last rows was cut off
                     by the table's own edge. This portals the panel to the body
@@ -2493,15 +2444,15 @@ export default function ActivitiesPage() {
                     that teardown could lose the race and leave the whole page
                     unclickable — the "three dots does nothing / page is stuck"
                     report. A lightweight row menu needs none of that. */}
-                <div className="flex justify-end">
+                <div className="-ml-1.5 flex justify-start">
                   <DropdownMenu
                     modal={false}
                     open={showMenu === a.id}
                     onOpenChange={(open) => setShowMenu(open ? a.id : null)}
                   >
                     <DropdownMenuTrigger asChild>
-                      <button aria-label="Activity actions" className="p-1.5 hover:bg-gray-100 rounded-lg">
-                        <MoreVertical className="w-4 h-4 text-gray-400" />
+                      <button aria-label="Activity actions" className="rounded-lg p-1.5 hover:bg-gray-100">
+                        <MoreVertical className="h-4 w-4 text-gray-600" />
                       </button>
                     </DropdownMenuTrigger>
                     {/* Rendered for every role. Preview is read-only and always
@@ -2509,7 +2460,7 @@ export default function ActivitiesPage() {
                         whole panel (the old behaviour) left a staff member
                         clicking the trigger and getting nothing back. */}
                     <DropdownMenuContent
-                      align="end"
+                      align="start"
                       // Radix flips to the opposite side on its own when the
                       // preferred one doesn't fit; the collision padding just
                       // stops the panel sitting flush against the viewport.
@@ -2569,6 +2520,60 @@ export default function ActivitiesPage() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
+                <div className="flex min-w-0 items-center gap-3">
+                  <img src={resolveThumbnail(a)} alt={a.title} className="w-12 h-12 flex-shrink-0 rounded-lg object-cover" />
+                  <div className="min-w-0">
+                    <div className="font-medium text-gray-900 text-sm break-words">{a.title}</div>
+                    <div className="text-xs text-gray-500 break-words">{a.vendor_category ?? ''}</div>
+                  </div>
+                </div>
+                <div className="flex min-w-0 flex-col items-start gap-1 text-sm text-gray-700">
+                  <span className="break-words">{categoryName(a.category_id)}</span>
+                  {a.secondary_category_id != null && <span className="break-words">{categoryName(a.secondary_category_id)}</span>}
+                </div>
+                {/* QA: the table was missing location, so a multi-venue vendor
+                    couldn't tell which of their sites a class runs at. */}
+                <div className="min-w-0 text-sm text-gray-700 break-words">
+                  {locations.find((l) => l.id === a.location_id)?.name ?? <span className="text-gray-400">—</span>}
+                </div>
+                <div className="min-w-0 text-sm text-gray-700">{ageLabel(a.age_min_months, a.age_max_months)}</div>
+                <div className="text-sm text-gray-700">{sessionCounts[a.id] ?? 0}<br /><span className="text-xs text-gray-500">Upcoming</span></div>
+                <div className="text-sm text-gray-700">{bookingTotals[a.id] ?? 0}<br /><span className="text-xs text-gray-500">Total</span></div>
+                <div>
+                  {a.rating_count > 0 ? (
+                    <div className="flex items-center gap-1">
+                      <Star className="w-3.5 h-3.5 text-yellow-400 fill-yellow-400" />
+                      <span className="text-sm font-medium text-gray-900">{Number(a.rating_avg).toFixed(1)}</span>
+                      <span className="text-xs text-gray-500">({a.rating_count})</span>
+                    </div>
+                  ) : (
+                    <span className="text-sm text-gray-400">—</span>
+                  )}
+                </div>
+                <div className="flex flex-col items-start gap-1">
+                  <span className={cn(
+                    'inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full',
+                    status === 'Live' ? 'bg-green-300 text-green-800'
+                      : status === 'Draft' ? 'bg-yellow-300 text-yellow-800'
+                      : status === 'Removed' ? 'bg-red-100 text-red-700'
+                      : 'bg-gray-100 text-gray-600'
+                  )} title={
+                    a.wix_removed_at
+                      ? "Unchecked in the Wix import picker — re-check it under Settings > Integrate your Business to bring it back. Already-booked sessions still run."
+                      : a.wix_missing_since
+                        ? "Not found on the currently connected Wix account — reconnect the right account, or re-add this service, to restore it."
+                        : undefined
+                  }>
+                    <div className={cn('w-1.5 h-1.5 rounded-full', status === 'Live' ? 'bg-green-500' : status === 'Draft' ? 'bg-yellow-500' : status === 'Removed' ? 'bg-red-500' : 'bg-gray-400')} />
+                    {status}
+                  </span>
+                  {a.bookings_paused && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-orange-300 text-orange-800">
+                      <Pause className="w-3 h-3" /> Paused
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 text-sm text-gray-500">{fmtDate(a.updated_at)}</div>
               </div>
             );
           })}
@@ -2807,8 +2812,11 @@ export default function ActivitiesPage() {
             </div>
             <div>
               <label className="mb-1.5 block text-sm font-semibold text-gray-800">Description</label>
-              <textarea placeholder="Describe this activity..." rows={3} maxLength={500} className={cn(inputCls, 'resize-none')} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-              <div className="text-right text-xs text-gray-400 mt-1">{form.description.length}/500</div>
+              <textarea placeholder="Describe this activity..." rows={7} maxLength={DESCRIPTION_MAX} className={cn(inputCls, 'resize-y')} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+              <div className="mt-1 flex justify-between gap-3 text-xs text-gray-400">
+                <span>Press Enter for a new line. Parents see your paragraphs and lists as you type them here.</span>
+                <span className="shrink-0">{form.description.length}/{DESCRIPTION_MAX}</span>
+              </div>
             </div>
             </SectionCard>
 
@@ -3622,7 +3630,7 @@ export default function ActivitiesPage() {
                   {previewFor.description && (
                     <section className="rounded-[16px] border border-[#EBE3E5] bg-white p-5">
                       <h2 className="mb-3 text-xl font-black">About</h2>
-                      <p className="font-semibold text-[#34406f]">{previewFor.description}</p>
+                      <p className="whitespace-pre-line break-words font-semibold text-[#34406f]">{previewFor.description}</p>
                     </section>
                   )}
 

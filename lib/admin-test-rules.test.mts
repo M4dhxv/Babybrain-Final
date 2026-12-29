@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bookingBucket, classifyParent, countsAsParent, isLiveEarning, isManualBooking, isNeverConfirmed, isParentBooking, isTestEmail, refundOutcome, refundPolicy,
+  bookingBucket, classifyParent, countsAsParent, isLiveEarning, isManualBooking, isNeverConfirmed, isPaidOutside, isParentBooking, isTestEmail, refundOutcome, refundPolicy,
   type BookingRuleInput,
 } from './admin-test-rules.ts';
 
@@ -102,6 +102,19 @@ test('every booking lands in exactly one bucket', () => {
   assert.equal(bookingBucket(booking({ payment_status: 'paid', amount: 25 })), 'paid');
   assert.equal(bookingBucket(booking({ package_purchase_id: 'p1' })), 'other');
   assert.equal(bookingBucket(booking({ payment_status: 'refunded' })), 'other');
+});
+
+test('paid outside BabyBrain: paid, on a parent account, with nothing here that paid for it', () => {
+  const how = { stripe_payment_intent: null, paid_by_credit: false, credit_cents: 0, monthly_invoice_id: null };
+  const paid = { payment_status: 'paid', amount: 30, ...how };
+  assert.equal(isPaidOutside(booking(paid)), true);
+  assert.equal(bookingBucket(booking(paid)), 'manual');
+  for (const other of [
+    { stripe_payment_intent: 'pi_1' }, { paid_by_credit: true }, { credit_cents: 3000 }, { monthly_invoice_id: 'm1' },
+    { package_purchase_id: 'p1' }, { amount: 0 }, { payment_status: 'none' }, { user_id: null },
+  ]) assert.equal(isPaidOutside(booking({ ...paid, ...other })), false, JSON.stringify(other));
+  assert.equal(isPaidOutside(booking({ payment_status: 'paid', amount: 30 })), false); // columns not read: don't guess
+  assert.equal(refundPolicy({ payVia: 'outside', allowCancellation: true, refundMode: 'refund', cutoffHours: null })?.text, 'Make-up token issued');
 });
 
 test('live earnings leave out test vendors, Stripe test mode and flagged transactions', () => {

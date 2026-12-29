@@ -678,6 +678,22 @@ const T: Record<string, Template> = {
       sign);
   },
 
+  // A vendor added this parent to one session and asked them to pay on BabyBrain (00300).
+  booking_payment_request: (d, ctx) => {
+    const bookingId = str(d, 'booking_id');
+    const href = `${ctx.appUrl}/profile?tab=bookings${bookingId ? `&highlight=${encodeURIComponent(bookingId)}` : ''}`;
+    const child = str(d, 'child_name');
+    const amount = str(d, 'amount');
+    return wrap(ctx, 'Pay to confirm your place 👶🧠',
+      p(greet(ctx.recipientName)) +
+      p(`${bold(str(d, 'provider_name') ?? 'Your provider')} has added ${child ? bold(child) : 'you'} to the following activity:`) +
+      details(d, false) +
+      p(`${amount ? `The price is ${bold(`$${amount}`)}. ` : ''}The place is confirmed once you have paid.`) +
+      cta(href, 'Pay now') +
+      p('If you weren’t expecting this, you can ignore this email: you haven’t been charged anything. For questions about the activity, please reach out to the provider directly.') +
+      sign);
+  },
+
   waitlist_confirmed: (d, ctx) => {
     // Same ?highlight= as the other booking emails, so the bookings page marks
     // the booking that just got its place.

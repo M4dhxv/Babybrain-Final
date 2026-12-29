@@ -776,7 +776,7 @@ export default function AddVendorView() {
                 </div>
                 <div>
                   <label style={label('')}>Age to (months)</label>
-                  <input value={a.age_max_months} inputMode="numeric" style={input()} placeholder="132"
+                  <input value={a.age_max_months} inputMode="numeric" style={input()} placeholder="192"
                     onChange={(e) => setActivities((p) => p.map((x, j) => j === i ? { ...x, age_max_months: e.target.value.replace(/\D/g, '') } : x))} />
                 </div>
                 <div>

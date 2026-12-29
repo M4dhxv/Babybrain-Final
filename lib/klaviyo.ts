@@ -46,6 +46,7 @@ export const KLAVIYO_METRICS: Record<string, string> = {
   waitlist_promoted: 'Waitlist Spot Confirmed',
   waitlist_confirmed: 'Waitlist Spot Confirmed',
   waitlist_available: 'Waitlist Spot Opened',
+  booking_payment_request: 'Booking Payment Requested',
   class_followup: 'Class Attended',
   post_activity_checkin: 'Class Attended',
   make_up_token_issued: 'Make-Up Token Issued',

@@ -1,4 +1,5 @@
 import { SessionAddOns } from '@/components/SessionAddOns';
+import { AddParentBooking } from '@/components/AddParentBooking';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { LoadingRows } from '@/components/Skeletons';
@@ -284,13 +285,16 @@ export default function BookingsPage() {
   /* "Message parents" — one shared channel with every parent booked into the
      selected session, so the vendor can broadcast to (and hear back from)
      the whole slot instead of messaging each parent one at a time. */
-  async function messageAllParents() {
+  /* On the Waitlist tab it opens the waitlist's own chat instead (sheet 17 Nov): it
+     used to open the booked families' chat from there too. */
+  async function messageAllParents(audience: 'booked' | 'waitlist') {
     if (!sessionId) return;
     setMessageAllError(null);
     setMessagingAll(true);
     try {
       const { channelId } = await apiPost<{ channelId: string }>('/api/vendor/chat/session', {
         session_id: sessionId,
+        audience,
       });
       if (!channelId) {
         setMessageAllError('Chat could not be opened just now — please try again.');
@@ -506,6 +510,13 @@ export default function BookingsPage() {
   const [savingManual, setSavingManual] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
 
+  /** Keeps the picker's own copy of a session's capacity in step after the server raised it by one. */
+  function bumpCapacity(id: string) {
+    const up = <T extends { id: string; capacity?: number | null }>(s: T): T => (s.id === id && s.capacity != null ? { ...s, capacity: s.capacity + 1 } : s);
+    setSessions((prev) => prev.map(up));
+    setDaySessions((prev) => prev.map(up));
+  }
+
   async function addManualBooking() {
     if (!sessionId || !manualForm.name.trim()) { setManualError('A name is required.'); return; }
     setSavingManual(true);
@@ -535,9 +546,7 @@ export default function BookingsPage() {
       toast.success('Booking added on BabyBrain.', { description: "It isn't in your Wix calendar and doesn't change Wix's seat count — add it in Wix too if you need it there." });
     }
     if (capacityRaised) {
-      // Keep the picker's own copy of the capacity in step with the database.
-      setSessions((prev) => prev.map((s) => (s.id === sessionId && s.capacity != null ? { ...s, capacity: s.capacity + 1 } : s)));
-      setDaySessions((prev) => prev.map((s) => (s.id === sessionId && s.capacity != null ? { ...s, capacity: s.capacity + 1 } : s)));
+      bumpCapacity(sessionId);
       toast.success('Booking added and capacity increased by one.');
     }
     setManualForm({ name: '', contact: '', paid: false });
@@ -553,7 +562,7 @@ export default function BookingsPage() {
     purchase_id: string; parent_name: string; pack_name: string; credits_remaining: number;
     expires_at: string | null; children: { id: string; name: string }[]; usable: boolean; reason: string | null;
   };
-  const [addMode, setAddMode] = useState<'manual' | 'pack'>('manual');
+  const [addMode, setAddMode] = useState<'manual' | 'parent' | 'pack'>('manual');
   const [holders, setHolders] = useState<PackHolder[] | null>(null);
   const [holderNote, setHolderNote] = useState<string | null>(null);
   const [holderSearch, setHolderSearch] = useState('');
@@ -1089,6 +1098,7 @@ export default function BookingsPage() {
     () => new Set(roster.filter((r) => isHeldBookingStatus(r.status) && r.user_id).map((r) => r.user_id as string)),
     [roster]
   );
+  const waitingParentIds = useMemo(() => new Set(waitlisted.filter((r) => r.user_id).map((r) => r.user_id as string)), [waitlisted]);
   const { booked: wixHeld, overflow: wixClassOverflow } = computeWixAwareCapacity({
     wixSlotKey: currentSession?.wix_slot_key,
     wixRemainingCapacity: currentSession?.wix_remaining_capacity,
@@ -1551,15 +1561,29 @@ export default function BookingsPage() {
         {/* 2.1: record a booking taken outside BabyBrain */}
         {showManual && (
           <div className="mb-6 max-w-2xl rounded-xl border border-gray-200 bg-white p-4">
-            <div className="mb-3 inline-flex rounded-lg bg-gray-100 p-1 text-sm">
-              {([['manual', 'Booked outside BabyBrain'], ['pack', 'Parent with a BabyBrain pack']] as const).map(([m, label]) => (
+            <div className="mb-3 inline-flex flex-wrap rounded-lg bg-gray-100 p-1 text-sm">
+              {([['manual', 'Type a name'], ['parent', 'BabyBrain parent'], ['pack', 'Parent with a BabyBrain pack']] as const).map(([m, label]) => (
                 <button key={m} type="button" onClick={() => setAddMode(m)}
                   className={cn('rounded-md px-3 py-1.5 font-medium', addMode === m ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700')}>
                   {label}
                 </button>
               ))}
             </div>
-            {addMode === 'pack' ? (
+            {addMode === 'parent' && provider ? (
+              <AddParentBooking
+                key={sessionId}
+                providerId={provider.id}
+                sessionId={sessionId}
+                slotIsFull={slotIsFull}
+                wixNote={activityWixType[sessionActivity[sessionId]] ? WIX_MANUAL_BOOKING_NOTE : null}
+                onCancel={() => setShowManual(false)}
+                onDone={({ capacityIncreased }) => {
+                  if (capacityIncreased) bumpCapacity(sessionId);
+                  setShowManual(false);
+                  loadRoster(sessionId);
+                }}
+              />
+            ) : addMode === 'pack' ? (
               <div>
                 <p className="text-xs text-gray-500 mb-3">
                   Book a parent who bought one of your packs onto this session. Their credits are used just as if they booked it themselves, and they get the usual booking confirmation.
@@ -1869,13 +1893,13 @@ export default function BookingsPage() {
                   messageableParentIds above), so the vendor can broadcast to
                   the whole session instead of messaging each parent one at a
                   time. */}
-              {messageableParentIds.size > 0 && (
+              {(activeTab === 'Waitlist' ? waitingParentIds : messageableParentIds).size > 0 && (
                 <button
-                  onClick={messageAllParents}
+                  onClick={() => messageAllParents(activeTab === 'Waitlist' ? 'waitlist' : 'booked')}
                   disabled={messagingAll}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#FA4D8D] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-60"
                 >
-                  <MessageSquare className="w-3.5 h-3.5" /> {messagingAll ? 'Opening chat…' : 'Message parents'}
+                  <MessageSquare className="w-3.5 h-3.5" /> {messagingAll ? 'Opening chat…' : activeTab === 'Waitlist' ? 'Message waitlist' : 'Message parents'}
                 </button>
               )}
             </div>
@@ -2327,14 +2351,21 @@ export default function BookingsPage() {
               </div>
               <div className="space-y-3">
                 <h4 className="text-sm font-medium text-gray-700">Waitlist (in order)</h4>
+                {messageError && <p className="text-xs font-medium text-red-600">{messageError}</p>}
                 {waitlisted.map((p, idx) => (
-                  <div key={p.booking_id} className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl">
+                  <div key={p.booking_id} className="flex flex-wrap items-center gap-3 p-3 bg-gray-50 rounded-xl">
                     <span className="w-6 h-6 bg-gray-200 rounded-full flex items-center justify-center text-xs font-medium text-gray-700">{p.waitlist_position ?? idx + 1}</span>
                     <div className={cn('w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold', PALETTE[idx % PALETTE.length])}>{initials(p.child_name)}</div>
                     <div className="flex-1">
                       <div className="font-medium text-gray-900 text-sm">{p.child_name}</div>
-                      <div className="text-xs text-gray-500">{ageLabel(p.child_age_months)}</div>
+                      <div className="text-xs text-gray-500">{[ageLabel(p.child_age_months), p.parent_name ? `Parent: ${p.parent_name}` : null].filter(Boolean).join(' · ')}</div>
                     </div>
+                    {/* One family at a time, as on the Bookings tab (sheet 17 Nov). */}
+                    {p.user_id && (
+                      <Button size="sm" variant="outline" disabled={messaging} onClick={() => messageParent(p.user_id!)} className="rounded-lg text-xs">
+                        <MessageSquare className="h-3.5 w-3.5" /> Message
+                      </Button>
+                    )}
                     {canManage && (
                       <div className="flex gap-2">
                         {p.waitlist_pay_invited ? (

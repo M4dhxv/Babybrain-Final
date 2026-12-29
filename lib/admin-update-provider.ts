@@ -364,7 +364,7 @@ export type UpdateResult = {
   warnings: string[];
 };
 
-const MAX_AGE_MONTHS = 132;
+const MAX_AGE_MONTHS = 192;
 
 export async function updateProviderWithCatalogue(
   id: string,

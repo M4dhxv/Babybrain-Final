@@ -9,8 +9,8 @@ import { cn } from '@/lib/utils';
    matching are unchanged. Birth years are worked out against today's date, so
    the months shown for them are as of today. */
 
-/** BabyBrain lists activities for children up to 11 (132 months). */
-const MAX_MONTHS = 132;
+/** BabyBrain lists activities for children up to 16 (192 months). */
+export const MAX_MONTHS = 192;
 
 /** Whole months from `dob` to `now`. */
 function monthsBetween(dob: Date, now: Date): number {
@@ -44,8 +44,8 @@ export function AgeRangeField({ min, max, onChange, inputCls, required = false }
   required?: boolean;
 }) {
   const thisYear = new Date().getFullYear();
-  // This year back to the oldest year still inside the 11-year cap.
-  const years = Array.from({ length: 12 }, (_, i) => String(thisYear - i));
+  // This year back to the oldest year still inside the 16-year cap.
+  const years = Array.from({ length: MAX_MONTHS / 12 + 1 }, (_, i) => String(thisYear - i));
   const [mode, setMode] = useState<'months' | 'years'>('months');
   const [fromYear, setFromYear] = useState('');
   const [toYear, setToYear] = useState('');

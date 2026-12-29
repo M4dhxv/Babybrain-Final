@@ -42,7 +42,7 @@ export const categories = [
   ["palette", "Sensory & Art", "Explore, touch and create", "sensory-play"],
   ["shoe", "Gym, Dance & Other Sports", "Tumbling, balance and moving", "movement"],
   ["movement", "Swimming", "Water confidence and lessons", "swimming"],
-  ["flask", "Early Learning", "Curiosity today, ready for more", "early-learning"],
+  ["flask", "Playgroup", "Curiosity today, ready for more", "early-learning"],
   ["people", "Parent & Child Exercise", "Move and bond together", "parent-baby"],
   ["home", "Playspaces", "Open, come-anytime play", "playspaces"],
   ["calendar", "Community Events", "Family days and meet-ups", "community-events"],
@@ -60,7 +60,9 @@ export const AGE_BANDS: { key: string; label: string; min: number; max: number }
   { key: "6-11", label: "6 – 11 months", min: 6, max: 11 },
   { key: "12-17", label: "12 – 17 months", min: 12, max: 17 },
   { key: "18-35", label: "18 months – 3 years", min: 18, max: 35 },
-  { key: "36+", label: "Over 3 years", min: 36, max: 132 },
+  { key: "36-71", label: "3 – 6 years", min: 36, max: 71 },
+  { key: "72-119", label: "6 – 10 years", min: 72, max: 119 },
+  { key: "120+", label: "Over 10 years", min: 120, max: 192 },
 ];
 
 // Nav + footer labels are Title Case; page headings and CTAs are sentence case.

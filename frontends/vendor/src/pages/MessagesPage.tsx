@@ -49,12 +49,12 @@ function EnquiryPreview(props: ChannelPreviewUIComponentProps) {
   return <ChannelPreviewMessenger {...props} displayTitle={title ?? props.displayTitle} />;
 }
 
-/** One-to-one parent enquiries carry `bb_parent_id`; session group chats carry `bb_kind: 'session'`. */
+/** One-to-one parent enquiries carry `bb_parent_id`; group chats carry `bb_kind` ('session', 'waitlist' or 'term'). */
 type Kind = 'enquiry' | 'class' | 'other';
 
 function kindOf(channel: StreamChannel): Kind {
   const data = channel.data as { bb_kind?: string; bb_parent_id?: string } | undefined;
-  if (data?.bb_kind === 'session' || data?.bb_kind === 'term' || (channel.id ?? '').startsWith('class-')) return 'class';
+  if (data?.bb_kind === 'session' || data?.bb_kind === 'waitlist' || data?.bb_kind === 'term' || (channel.id ?? '').startsWith('class-')) return 'class';
   if (data?.bb_parent_id) return 'enquiry';
   return 'other';
 }
@@ -86,7 +86,7 @@ function ThreadHeader() {
   const count = Object.keys(channel.state?.members ?? {}).length;
   const subtitle =
     kind === 'class'
-      ? `Class group chat · ${count} ${count === 1 ? 'member' : 'members'}`
+      ? `${(channel.data as { bb_kind?: string } | undefined)?.bb_kind === 'waitlist' ? 'Waitlist' : 'Class'} group chat · ${count} ${count === 1 ? 'member' : 'members'}`
       : kind === 'enquiry'
         ? 'Parent enquiry'
         : '';

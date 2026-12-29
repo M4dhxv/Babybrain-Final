@@ -125,8 +125,8 @@ export const slugify = (s: string) =>
     .replace(/(^-|-$)/g, '')
     .slice(0, 60);
 
-/** BabyBrain lists activities for children up to 11. */
-const MAX_AGE_MONTHS = 132;
+/** BabyBrain lists activities for children up to 16. */
+const MAX_AGE_MONTHS = 192;
 
 type Coords = { lat: number; lng: number } | null;
 

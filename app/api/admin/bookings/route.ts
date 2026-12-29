@@ -71,7 +71,7 @@ export async function GET(request: Request) {
   if (vendors.length) rows = rows.filter((r) => r.vendorId && vendors.includes(r.vendorId));
   const activities = list(sp.get('activity'));
   if (activities.length) rows = rows.filter((r) => r.activityId && activities.includes(r.activityId));
-  const pays = list(sp.get('pay')).filter((x) => ['amount', 'credit', 'token', 'free', 'unpaid', 'manual'].includes(x));
+  const pays = list(sp.get('pay')).filter((x) => ['amount', 'outside', 'credit', 'token', 'free', 'unpaid', 'manual'].includes(x));
   if (pays.length) rows = rows.filter((r) => pays.includes(r.payVia));
   if (sp.get('hide_abandoned') === '1') rows = rows.filter((r) => !r.neverConfirmed);
 
@@ -125,7 +125,7 @@ export async function GET(request: Request) {
     const head = ['Name', 'Email', 'Vendor', 'Activity', 'Class date', 'Booked on', 'Children', 'Paid via', 'Amount (SGD)', 'Credits', 'Make-up tokens', 'Class price', 'Status', 'Refund', 'Parent postal code', 'Manual booking'];
     const body = rows.map((r) => [
       r.parent?.name ?? r.guestName ?? '', r.parent?.email ?? r.guestContact ?? '', r.vendorName ?? '', r.activityTitle ?? '',
-      r.sessionAt ?? '', r.bookedAt, r.childCount, r.payVia, r.amount ?? '', r.credits || '', r.tokens || '', r.classPrice ?? '',
+      r.sessionAt ?? '', r.bookedAt, r.childCount, r.payVia === 'outside' ? 'paid outside BabyBrain' : r.payVia, r.amount ?? '', r.credits || '', r.tokens || '', r.classPrice ?? '',
       r.status, r.refund ? `${r.refund.status}${r.refund.via ? ` (${r.refund.via})` : ''}` : r.policy ? `if cancelled: ${r.policy.text}` : '', r.parent?.postal ?? '', r.isManual ? 'yes' : 'no',
     ].map(csvCell).join(','));
     return new NextResponse([head.join(','), ...body].join('\n') + '\n', {
