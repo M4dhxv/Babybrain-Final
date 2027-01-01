@@ -61,6 +61,9 @@ export async function POST(request: Request) {
   }
 
   const kind = session.metadata?.kind;
+  // What was charged, for the parent app's ad reporting (lib/metaPixel.ts). Only ever returned after
+  // the branch has checked the checkout belongs to this parent.
+  const paid = { kind, amount_cents: session.amount_total ?? 0, currency: session.currency ?? 'sgd' };
   const admin = createAdminClient();
 
   // A session only ever unlocks something for the person who started it.
@@ -85,7 +88,7 @@ export async function POST(request: Request) {
       },
       { onConflict: 'user_id' }
     );
-    return NextResponse.json({ applied: true, kind, plan: active ? 'plus' : 'free' });
+    return NextResponse.json({ applied: true, kind, plan: active ? 'plus' : 'free', ...(active ? { paid } : {}) });
   }
 
   if (kind === 'package' && session.metadata?.package_id) {
@@ -97,7 +100,7 @@ export async function POST(request: Request) {
     if (!result || !result.package) return NextResponse.json({ error: 'Package not found' }, { status: 404 });
     // The pack is granted: the make-up credit held for it is spent (00276). Idempotent.
     await settleHold(admin, session.metadata?.credit_hold_id);
-    if (result.alreadyCredited) return NextResponse.json({ applied: false, reason: 'already_credited' });
+    if (result.alreadyCredited) return NextResponse.json({ applied: false, reason: 'already_credited', paid });
 
     await recordSale(admin, {
       providerId: result.package.provider_id,
@@ -116,7 +119,7 @@ export async function POST(request: Request) {
       purchaseId: result.purchaseId,
       credits: result.package.credits,
     });
-    return NextResponse.json({ applied: true, kind, credits: result.package.credits });
+    return NextResponse.json({ applied: true, kind, credits: result.package.credits, paid });
   }
 
   if (kind === 'monthly_invoice' && session.metadata?.invoice_id) {
@@ -125,7 +128,7 @@ export async function POST(request: Request) {
     if (!settled.ok) {
       return NextResponse.json({ applied: false, reason: 'try_again' }, { status: 503 });
     }
-    return NextResponse.json({ applied: true, kind });
+    return NextResponse.json({ applied: true, kind, paid });
   }
 
   if (kind === 'wix_booking' && session.metadata?.booking_ids) {
@@ -142,7 +145,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Not your checkout session' }, { status: 403 });
     }
     await finalizeWixBookingCheckout(admin, session);
-    return NextResponse.json({ applied: true, kind });
+    return NextResponse.json({ applied: true, kind, paid });
   }
 
   if (kind === 'wix_event_ticket' && session.metadata?.order_id) {
@@ -165,7 +168,7 @@ export async function POST(request: Request) {
         : outcome?.status === 'failed'
           ? false
           : null;
-    return NextResponse.json({ applied: true, kind, confirmed });
+    return NextResponse.json({ applied: true, kind, confirmed, paid });
   }
 
   if (kind === 'booking' && session.metadata?.booking_id) {
@@ -230,7 +233,14 @@ export async function POST(request: Request) {
         });
       }
     }
-    return NextResponse.json({ applied: true, kind });
+    // confirmedIds is empty when the webhook got here first, so ownership is asked for directly.
+    const { data: own } = await admin
+      .from('bookings')
+      .select('id')
+      .eq('id', bookingId)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    return NextResponse.json({ applied: true, kind, ...(own ? { paid } : {}) });
   }
 
   // Add people to a booking already held (00273): the checkout paid for add-ons only.
@@ -249,7 +259,7 @@ export async function POST(request: Request) {
         paymentIntentId: paymentIntent,
       });
     }
-    return NextResponse.json({ applied: true, kind });
+    return NextResponse.json({ applied: true, kind, paid });
   }
 
   return NextResponse.json({ applied: false, reason: 'unhandled_kind' });

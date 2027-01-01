@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import type { Session } from "@supabase/supabase-js";
 import { supabase, AUTH_STORAGE_KEY } from "../lib/supabase";
 import { identifyUser, resetUser } from "../lib/posthog";
+import { trackSignUp } from "../lib/metaPixel";
 import { clearPlanCache } from "../lib/planCache";
 import { reportDevice } from "../lib/device";
 import { releasePushOnSignOut } from "../lib/push";
@@ -330,6 +331,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // registered emails isn't possible from the response alone. That's the
       // only way to tell the signup didn't actually happen.
       if (data.user && data.user.identities?.length === 0) return { emailExists: true };
+      trackSignUp();
       return {};
     },
     resendConfirmation: async (email) => {

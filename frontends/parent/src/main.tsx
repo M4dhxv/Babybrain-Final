@@ -5,6 +5,7 @@ import { AuthProvider } from "./auth/AuthProvider";
 import { FavoritesProvider } from "./lib/favorites";
 import { PendingPlusGate } from "./components/PendingPlusGate";
 import { initPostHog } from "./lib/posthog";
+import { installMetaPixelPages, loadMetaPixel } from "./lib/metaPixel";
 import { installLinkInterception, installPushNavigation } from "./lib/nav";
 import { installResumeRepaint } from "./lib/resume";
 import { installLabelLinking } from "./lib/labels";
@@ -44,7 +45,10 @@ bootWin.__BB_BOOT_JS__ = true;
 
 // Analytics is off the critical path — load posthog-js once the browser is
 // idle (or shortly after) rather than competing with first paint.
-const startAnalytics = () => void initPostHog();
+const startAnalytics = () => {
+  void initPostHog();
+  loadMetaPixel();
+};
 if ("requestIdleCallback" in window) {
   (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(startAnalytics);
 } else {
@@ -64,6 +68,7 @@ installPushNavigation();
 
 // Repaint when the app is brought back from the background (the "freezes to black" fix).
 captureAttribution();
+installMetaPixelPages();
 installLabelLinking();
 installResumeRepaint();
 

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { resilientGet } from "./net";
+import { trackApiResult } from "./metaPixel";
 
 /**
  * A failed call. Still a plain Error with the server's message, but it keeps the status and the whole
@@ -41,7 +42,9 @@ export async function apiPost<T = unknown>(path: string, body: unknown): Promise
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await errorFor(res);
-  return res.json() as Promise<T>;
+  const result = (await res.json()) as T;
+  trackApiResult(path, body, result);
+  return result;
 }
 
 /** GET variant — same Bearer auth. Used for the Stream chat token. */

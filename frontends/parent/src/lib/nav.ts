@@ -406,6 +406,9 @@ const subscribe = (cb: () => void) => {
     listeners.delete(cb);
   };
 };
+/** Calls `cb` after every in-app page change. For code outside React; components use useLocation. */
+export const onNavigate = subscribe;
+
 const snapshot = () => window.location.pathname + window.location.search + window.location.hash;
 
 /** Re-renders the caller whenever the route changes (pushState via `goTo`, or
