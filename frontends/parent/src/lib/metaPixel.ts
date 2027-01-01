@@ -2,9 +2,13 @@
  * Meta (Facebook / Instagram) Pixel: tells Meta what a visitor did here after
  * tapping an ad, so Ads Manager can report bookings per ad. See docs/meta-pixel.md.
  *
- * OFF unless VITE_META_PIXEL_ID is set, and only on the live site's hostnames:
- * the test site builds from the same .env.production, and its practice bookings
- * must not count as real purchases.
+ * OFF unless VITE_META_PIXEL_ID is set. Then it runs for:
+ *  - testers: a browser tab opened with ?pixeltest=1, on any site, until it is closed;
+ *  - on the live site's hostnames, whoever VITE_META_PIXEL_AUDIENCE names: "meta" is visitors
+ *    who arrived from Facebook or Instagram in the last 7 days, "everyone" is everyone. The
+ *    test site builds from the same .env.production, and its practice bookings must not
+ *    count as real purchases.
+ * For anybody else Meta's script is never even fetched, so Meta does not learn of the visit.
  *
  * What may be sent is deliberately narrow: the page path, the activity's slug,
  * ad-campaign parameters, and an amount paid. Never a name, email, child, date,
@@ -34,7 +38,42 @@ const HOSTS = ((import.meta.env.VITE_META_PIXEL_HOSTS as string | undefined) || 
   .split(",")
   .map((h) => h.trim());
 
-const enabled = () => /^\d+$/.test(PIXEL_ID) && HOSTS.includes(window.location.hostname);
+const AUDIENCE = import.meta.env.VITE_META_PIXEL_AUDIENCE as string | undefined;
+
+const FROM_META_KEY = "bb:fromMeta";
+const FROM_META_DAYS = 7;
+const META_SOURCES = new Set(["facebook", "instagram", "fb", "ig", "meta"]);
+
+/** Whether this visitor came from Facebook or Instagram, now or within the last 7 days on this browser,
+ *  so a parent who taps an ad today and books on Thursday still counts. */
+function cameFromMeta(): boolean {
+  const now = !!getParam("fbclid") || META_SOURCES.has((getParam("utm_source") ?? "").trim().toLowerCase());
+  try {
+    if (now) localStorage.setItem(FROM_META_KEY, String(Date.now()));
+    return Date.now() - Number(localStorage.getItem(FROM_META_KEY) ?? 0) < FROM_META_DAYS * 86_400_000;
+  } catch {
+    return now;
+  }
+}
+
+const TEST_KEY = "bb:pixelTest";
+
+/** Whether this tab was opened for testing. Kept for the tab, so it survives the trip to Stripe and back. */
+function isTester(): boolean {
+  try {
+    if (getParam("pixeltest") === "1") sessionStorage.setItem(TEST_KEY, "1");
+    return sessionStorage.getItem(TEST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+const TESTER = isTester();
+
+const ON =
+  /^\d+$/.test(PIXEL_ID) &&
+  (TESTER ||
+    (HOSTS.includes(window.location.hostname) && (AUDIENCE === "everyone" || (AUDIENCE === "meta" && cameFromMeta()))));
+const enabled = () => ON;
 
 /** Account pages: nothing an ad report needs, so Meta isn't told about visits to them. */
 const PRIVATE_PAGES = new Set(["/login", "/forgot-password", "/reset-password", "/profile", "/edit-profile"]);
